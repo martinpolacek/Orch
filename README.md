@@ -83,6 +83,8 @@ npm install          # also creates out/Orch/Orch.exe (Electron with Orch's name
 npm start            # runs Orch from the sources
 npm run dist         # builds the installer into dist/ (without publishing)
 ```
+The logo is `assets/logo.svg`; `node_modules/electron/dist/electron.exe scripts/render-art.js` renders the banner and
+the 1024 px icon, `python scripts/make-icons.py` builds `icon.png` / `icon.ico`.
 Automated test: `ORCH_SMOKE=<folder> out/Orch/Orch.exe` (hidden window, separate data; results in `result.json`
 and screenshots; more scenarios are enabled by the `ORCH_SMOKE_*` variables in `src/smoke.js`).
 

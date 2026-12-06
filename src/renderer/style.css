@@ -44,7 +44,7 @@ kbd { font: 10.5px var(--mono); color: var(--text3); background: var(--raised); 
   -webkit-app-region: drag; }
 #sidebar header button { -webkit-app-region: no-drag; }
 .brand { display: flex; align-items: center; gap: 8px; font: 500 17px/1 var(--serif); letter-spacing: -.2px; color: var(--text); flex: 1; }
-.brand svg { width: 18px; height: 18px; color: var(--clay); }
+.brand svg { width: 20px; height: 20px; color: var(--text); --cut: var(--side); }
 #btn-new { padding: 3px 10px; font-size: 12.5px; }
 #counts-row { display: flex; align-items: flex-start; gap: 6px; padding: 4px 10px 10px 14px; min-height: 30px; }
 #counts { flex: 1; min-width: 0; display: flex; gap: 6px; flex-wrap: wrap; }
@@ -133,7 +133,7 @@ kbd { font: 10.5px var(--mono); color: var(--text3); background: var(--raised); 
 .xterm-viewport::-webkit-scrollbar-thumb { background: var(--raised2); border-radius: 5px; border: 2px solid var(--bg); }
 
 #empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; }
-#empty svg { width: 44px; height: 44px; color: var(--clay); }
+#empty svg { width: 52px; height: 52px; color: var(--text); --cut: var(--bg); }
 #empty h1 { margin: 0; font: 400 30px/1.2 var(--serif); color: var(--text); letter-spacing: -.3px; }
 #empty p { margin: -6px 0 4px; color: var(--text3); }
 #empty button { padding: 8px 18px; font-size: 13.5px; }

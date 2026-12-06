@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Orch: one ring (one window) with three agents on it – Claude (clay), Codex (green), Antigravity (blue) -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#34322f"/>
+      <stop offset="1" stop-color="#1f1e1d"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)"/>
+  <rect x="8.5" y="8.5" width="239" height="239" rx="55.5" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
+  <circle cx="128" cy="128" r="66" fill="none" stroke="#f3efe6" stroke-width="16"/>
+  <g stroke="#262624" stroke-width="10">
+    <circle cx="128" cy="62" r="22" fill="#d97757"/>
+    <circle cx="185.2" cy="161" r="22" fill="#4fb38c"/>
+    <circle cx="70.8" cy="161" r="22" fill="#5b8def"/>
+  </g>
+</svg>
