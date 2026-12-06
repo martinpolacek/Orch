@@ -1,0 +1,56 @@
+# Every push to main is a new release: builds the Windows installer and publishes it as a GitHub Release.
+# Installed copies of Orch find the new release themselves (electron-updater) and offer "Restart and update".
+# Version = major.minor from package.json + the workflow run number (e.g. 0.3.17).
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set version
+        id: version
+        shell: bash
+        run: |
+          node scripts/set-version.mjs "$GITHUB_RUN_NUMBER"
+          echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build installer
+        run: npx electron-builder --win nsis --publish never
+
+      # one step creates the release and uploads all files (electron-builder's own publishing
+      # creates the release from several parallel uploads, which GitHub rejects as a duplicate)
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" \
+            "dist/Orch-Setup-$VERSION.exe" \
+            "dist/Orch-Setup-$VERSION.exe.blockmap" \
+            "dist/latest.yml" \
+            --title "Orch $VERSION" \
+            --notes "Download **Orch-Setup-$VERSION.exe** and run it. Installed copies update themselves." \
+            --target "$GITHUB_SHA"

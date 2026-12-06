@@ -1,0 +1,861 @@
+/* global Terminal, FitAddon, Unicode11Addon, WebLinksAddon, WebglAddon, orch */
+'use strict';
+
+const $ = (s) => document.querySelector(s);
+const tr = I18N.t;            // UI text: English source, Czech in src/i18n.js
+const sessions = new Map();   // id -> session data z main
+const terms = new Map();      // id -> { term, fit, el, webgl, lastTitle }
+let activeId = null;
+let fontSize = Number(localStorage.getItem('fontSize')) || 14;
+
+const isShell = (s) => s.kind === 'shell' || s.kind === 'sshshell';
+const isRemote = (s) => s.kind === 'ssh' || s.kind === 'sshshell';
+
+const STATUS = {
+  waiting: 'waiting for you',
+  running: 'working',
+  done: 'done',
+  idle: 'ready',
+  stopped: 'not running',
+};
+
+// teplá tmavá paleta (claude.ai dark); ANSI barvy posunuté do teplých tónů
+const THEME = {
+  background: '#262624', foreground: '#f0eee6', cursor: '#d97757', cursorAccent: '#262624',
+  selectionBackground: '#d9775755', selectionInactiveBackground: '#d9775733',
+  scrollbarSliderBackground: '#8f8c8480', scrollbarSliderHoverBackground: '#b0ada4b0', scrollbarSliderActiveBackground: '#d97757d0',
+  black: '#3a3936', red: '#e5735f', green: '#8fb573', yellow: '#e0a458', blue: '#7fa7d9', magenta: '#c49bd6', cyan: '#76b8b0', white: '#c2c0b6',
+  brightBlack: '#6b6862', brightRed: '#f08a75', brightGreen: '#a8c98f', brightYellow: '#ecc28c', brightBlue: '#9dbde6', brightMagenta: '#d6b4e3', brightCyan: '#94cbc4', brightWhite: '#faf9f5',
+};
+
+// ------------------------------------------------------------------ terminály
+function getTerm(id) {
+  let t = terms.get(id);
+  if (t) return t;
+  const el = document.createElement('div');
+  el.className = 'term';
+  $('#terms').appendChild(el);
+  const term = new Terminal({
+    fontFamily: "'Cascadia Mono', 'Cascadia Code', Consolas, 'Segoe UI Symbol', monospace",
+    fontSize, lineHeight: 1.2, cursorBlink: true, cursorStyle: 'bar', cursorWidth: 2, scrollback: 20000, allowProposedApi: true,
+    theme: THEME, macOptionIsMeta: true, rightClickSelectsWord: false,
+    // OSC 8 hyperlinky (Claude Code tak posílá odkazy na zdroje) => výchozí prohlížeč
+    linkHandler: { activate: (e, uri) => orch.openExternal(uri), allowNonHttpProtocols: true },
+  });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.loadAddon(new Unicode11Addon.Unicode11Addon());
+  term.unicode.activeVersion = '11';
+  term.loadAddon(new WebLinksAddon.WebLinksAddon((e, uri) => orch.openExternal(uri)));
+  const inner = document.createElement('div'); inner.className = 'term-inner'; el.appendChild(inner);
+  term.open(inner);   // fit addon měří rodiče => rodič bez paddingu
+  t = { term, fit, el, webgl: null, lastTitle: '' };
+  terms.set(id, t);
+
+  term.onData((d) => {
+    const s = sessions.get(id);
+    if (s && !s.running) {
+      if (d === '\r') orch.start(id);
+      return;
+    }
+    orch.write(id, d);
+  });
+  term.onTitleChange((title) => {
+    const clean = String(title || '').replace(/^[^\p{L}\p{N}]+/u, '');
+    if (clean && clean !== t.lastTitle) { t.lastTitle = clean; orch.setTitle(id, title); }
+  });
+  term.attachCustomKeyEventHandler((e) => handleKey(e, id, term));
+  term.parser.registerOscHandler(52, (data) => osc52(id, data));
+  term.onRender(() => preview.rendered(id));   // náhled sleduje posun terminálu
+
+  // Vkládání: text nechá xterm (bracketed paste); obrázek => PNG soubor => vloží se cesta,
+  // zkopírované soubory (Průzkumník) => vloží se jejich cesty. Capture fáze = dřív než xterm.
+  el.addEventListener('paste', (e) => {
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const files = [...cd.files];
+    const text = cd.getData('text/plain');
+    const realPaths = files.map((f) => orch.pathForFile(f)).filter(Boolean);
+    if (realPaths.length) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      pastePaths(id, term, realPaths);
+      return;
+    }
+    if (text) return; // obyčejný text => xterm
+    const img = files.find((f) => f.type.startsWith('image/'))
+      || [...cd.items].filter((i) => i.kind === 'file' && i.type.startsWith('image/')).map((i) => i.getAsFile()).find(Boolean);
+    if (!img) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    const ssh = isRemote(sessions.get(id) || {});
+    if (ssh) flash(id, tr('Uploading image to the remote machine…'));
+    img.arrayBuffer().then((buf) => orch.saveImage(new Uint8Array(buf), img.type, id))
+      .then((p) => { if (p) term.paste(p + ' '); else flash(id, tr('Image upload failed')); });
+  }, true);
+
+  // pravé tlačítko: s výběrem kopíruje, bez výběru vkládá (jako Windows Terminal)
+  el.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    if (term.hasSelection()) { copyText(term.getSelection()); term.clearSelection(); }
+    else { term.focus(); orch.nativePaste(); }
+  });
+  // drag & drop souborů => cesty
+  el.addEventListener('dragover', (e) => { if (!e.dataTransfer.types.includes('Files')) return; e.preventDefault(); el.classList.add('dragover'); });
+  el.addEventListener('dragleave', () => el.classList.remove('dragover'));
+  el.addEventListener('drop', (e) => {
+    e.preventDefault(); el.classList.remove('dragover');
+    const paths = [...e.dataTransfer.files].map((f) => orch.pathForFile(f)).filter(Boolean);
+    if (paths.length) { pastePaths(id, term, paths); term.focus(); }
+  });
+  return t;
+}
+
+async function pastePaths(id, term, paths) {
+  if (isRemote(sessions.get(id) || {})) flash(id, tr('Uploading {n} file(s) to the remote machine…', { n: paths.length }));
+  const out = await orch.prepareFiles(id, paths);
+  if (out.length) term.paste(out.join(' ') + ' '); else flash(id, tr('File upload failed'));
+}
+
+// krátká zpráva v pravém dolním rohu terminálu
+function flash(id, text) {
+  const t = terms.get(id); if (!t) return;
+  let f = t.el.querySelector('.flash');
+  if (!f) { f = document.createElement('div'); f.className = 'flash'; t.el.appendChild(f); }
+  f.textContent = text; f.classList.add('show');
+  clearTimeout(f._t); f._t = setTimeout(() => f.classList.remove('show'), 2500);
+}
+
+async function copyText(text) {
+  if (!text) return;
+  let ok = true;
+  try { await navigator.clipboard.writeText(text); }
+  catch { try { await orch.copy(text); } catch { ok = false; } }
+  if (activeId) flash(activeId, ok ? tr('Copied') : tr('Copy failed'));
+}
+
+// OSC 52: program v terminálu (např. Claude ve fullscreen režimu, i přes SSH) zapisuje do schránky.
+// Jen zápis a jen z právě otevřené session; čtení schránky ("?") se záměrně nepodporuje.
+function osc52(id, data) {
+  const b64 = data.slice(data.indexOf(';') + 1);
+  if (id === activeId && b64 && b64 !== '?' && b64.length < 4e6) {
+    try { copyText(new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)))); } catch { /* neplatný base64 */ }
+  }
+  return true;
+}
+
+function handleKey(e, id, term) {
+  if (e.type !== 'keydown') return true;
+  const k = e.key.toLowerCase();
+  // globální zkratky aplikace
+  if (appShortcut(e)) return false;
+  // Ctrl+V / Ctrl+Shift+V – xterm klávesu ignoruje, prohlížeč vyvolá 'paste' (obsluha výše)
+  if (e.ctrlKey && !e.altKey && k === 'v') return false;
+  // Ctrl+C s výběrem = kopírovat, jinak normálně ^C do procesu; Ctrl+Shift+C vždy kopírovat
+  if (e.ctrlKey && !e.altKey && k === 'c' && (term.hasSelection() || e.shiftKey)) {
+    e.preventDefault();
+    if (term.hasSelection()) { copyText(term.getSelection()); term.clearSelection(); }
+    return false;
+  }
+  // Shift+Enter = nový řádek v promptu Claude (ESC CR jako Alt+Enter)
+  if (e.shiftKey && !e.ctrlKey && !e.altKey && k === 'enter') { e.preventDefault(); orch.write(id, '\x1b\r'); return false; }
+  return true;
+}
+
+function appShortcut(e) {
+  const k = e.key.toLowerCase();
+  if (e.ctrlKey && e.shiftKey && k === 't') { e.preventDefault(); openModal(); return true; }
+  if (e.ctrlKey && e.shiftKey && k === 'm') { e.preventDefault(); preview.toggle(); renderTopbar(); return true; }
+  if (e.ctrlKey && k === 'tab') { e.preventDefault(); cycle(e.shiftKey ? -1 : 1); return true; }
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key) && e.code.startsWith('Digit')) {
+    const list = ordered(); const s = list[Number(e.key) - 1];
+    if (s) { e.preventDefault(); activate(s.id); return true; }
+  }
+  if (k === 'f2' && activeId) { e.preventDefault(); startRename(activeId); return true; }
+  if (e.ctrlKey && (k === '=' || k === '+')) { e.preventDefault(); setFont(fontSize + 1); return true; }
+  if (e.ctrlKey && k === '-') { e.preventDefault(); setFont(fontSize - 1); return true; }
+  if (e.ctrlKey && k === '0') { e.preventDefault(); setFont(14); return true; }
+  return false;
+}
+
+function setFont(n) {
+  fontSize = Math.max(9, Math.min(28, n));
+  localStorage.setItem('fontSize', String(fontSize));
+  for (const t of terms.values()) t.term.options.fontSize = fontSize;
+  fitActive();
+}
+
+function fitActive() {
+  const t = activeId && terms.get(activeId);
+  if (!t || !t.el.classList.contains('visible')) return;
+  try {
+    t.fit.fit();
+    orch.resize(activeId, t.term.cols, t.term.rows);
+  } catch { /* skryté */ }
+}
+
+function enableWebgl(t) {
+  if (t.webgl) return;
+  try {
+    const w = new WebglAddon.WebglAddon();
+    w.onContextLoss(() => { w.dispose(); t.webgl = null; });
+    t.term.loadAddon(w);
+    t.webgl = w;
+  } catch { t.webgl = null; }
+}
+function disableWebgl(t) {
+  if (t.webgl) { try { t.webgl.dispose(); } catch { } t.webgl = null; }
+}
+
+let autoTimer = null;
+// přepnutí na neběžící session ji rovnou obnoví (krátká prodleva: Ctrl+Tab nesmí spustit vše, přes co se jen projde)
+function autoStart(id, wasActive) {
+  clearTimeout(autoTimer);
+  if (!orch.autoStart || wasActive || sessions.get(id).running) return;
+  autoTimer = setTimeout(() => {
+    const s = sessions.get(id);
+    if (activeId !== id || !s || s.running) return;
+    const t = terms.get(id); if (t) t.term.reset();      // pryč s hláškou a starým výpisem, Claude historii vykreslí znovu
+    orch.start(id);
+  }, 350);
+}
+
+function activate(id, { auto = true } = {}) {
+  if (!sessions.has(id)) return;
+  const wasActive = activeId === id;
+  sidebar.reveal(id);
+  const prev = activeId && terms.get(activeId);
+  activeId = id;
+  localStorage.setItem('active', id);
+  const t = getTerm(id);
+  for (const [tid, x] of terms) x.el.classList.toggle('visible', tid === id);
+  if (prev && prev !== t) disableWebgl(prev);   // WebGL jen pro viditelný terminál (limit kontextů)
+  enableWebgl(t);
+  $('#empty').style.display = 'none';
+  requestAnimationFrame(() => { fitActive(); if (!renaming) t.term.focus(); });   // přejmenování nesmí přijít o focus
+  orch.setActive(id);
+  renderList();
+  preview.show(id);
+  if (auto) autoStart(id, wasActive); else clearTimeout(autoTimer);
+}
+
+function cycle(dir) {
+  const list = ordered();
+  if (!list.length) return;
+  if (!list.some((s) => s.id === activeId)) { activate(list[0].id); return; }
+  const i = list.findIndex((s) => s.id === activeId);
+  activate(list[(i + dir + list.length) % list.length].id);
+}
+
+// ------------------------------------------------------------------ sidebar
+function ordered() { return sidebar.visible(); }   // pořadí v sidebaru bez sbalených složek (Ctrl+Tab, Ctrl+1…9)
+
+function ago(ts) {
+  const d = Math.max(0, (Date.now() - ts) / 1000);
+  if (d < 60) return tr('now');
+  if (d < 3600) return `${Math.floor(d / 60)} min`;
+  if (d < 86400) return `${Math.floor(d / 3600)} h`;
+  return `${Math.floor(d / 86400)} d`;
+}
+
+function statusOf(s) {
+  if (!s.running) return 'stopped';
+  if (isShell(s)) return 'idle';
+  return s.status || 'idle';
+}
+
+const EXT_LABEL = { codex: 'Codex', antigravity: 'Antigravity', claude: 'Claude', peer: '↔ chat' };   // cizí agenti (subagenti)
+const KIND_LABEL = { codex: 'Codex', agy: 'Antigravity' };   // hlavní agent session jiný než Claude
+const agentCount = (n) => I18N.agents(n);
+let renaming = false;          // překreslení by smazalo rozepsaný název
+// dokud je stisknuté tlačítko myši, nepřekreslovat: prvek by mezi stiskem a puštěním zmizel a klik by se ztratil
+let pressed = false, renderPending = false;
+window.addEventListener('mousedown', () => { pressed = true; }, true);
+function released() { pressed = false; if (renderPending) setTimeout(() => { if (renderPending) renderList(); }, 0); }
+for (const ev of ['mouseup', 'dragend']) window.addEventListener(ev, released, true);
+window.addEventListener('blur', (e) => { if (e.target === window) released(); });   // jen okno, ne ztráta fokusu prvku
+
+function renderList() {
+  if (renaming || sidebar.dragging()) return;
+  if (pressed) { renderPending = true; return; }
+  renderPending = false;
+  const list = $('#list');
+  const items = [...sessions.values()];
+  const counts = { waiting: 0, running: 0, done: 0 };
+  const keepTop = list.scrollTop;
+  list.textContent = '';
+  const itemEl = (s) => {
+    const st = statusOf(s);
+    const el = document.createElement('div');
+    el.className = `item s-${st}` + (s.id === activeId ? ' active' : '') + (s.attention ? ' attention' : '');
+    el.dataset.id = s.id;
+
+    const dot = document.createElement('div'); dot.className = 'dot';
+    const body = document.createElement('div'); body.className = 'body';
+    const row1 = document.createElement('div'); row1.className = 'row1';
+    const name = document.createElement('span'); name.className = 'name'; name.textContent = s.name;
+    row1.appendChild(name);
+    if (s.kind !== 'claude') { const k = document.createElement('span'); k.className = 'kind-shell' + (isRemote(s) ? ' ssh' : '') + (KIND_LABEL[s.kind] ? ' k-' + s.kind : ''); k.textContent = { ssh: 'SSH', sshshell: 'SSH >_', shell: 'CMD', codex: 'Codex', agy: 'AGY' }[s.kind]; row1.appendChild(k); }
+    const badge = document.createElement('span'); badge.className = 'badge';
+    badge.textContent = tr(isShell(s) && s.running ? 'running' : STATUS[st]) + ' · ' + ago(s.updatedAt || s.createdAt);
+    row1.appendChild(badge);
+    const folder = document.createElement('div'); folder.className = 'folder'; folder.title = s.cwd;
+    const ltr = document.createElement('span'); ltr.textContent = where(s); folder.appendChild(ltr);   // zkracuje se zleva (rtl), text sám zůstává ltr
+    const sub = document.createElement('div'); sub.className = 'sub';
+    const title = /^[a-z]:\\.*\.exe$/i.test(s.title || '') ? '' : s.title;  // titulek typu "C:\…\ssh.exe" nic neříká
+    sub.textContent = (st === 'waiting' && s.message) ? s.message : (title || s.lastPrompt || (s.running ? '' : tr('Enter in terminal = resume')));
+    sub.title = s.lastPrompt || '';
+    body.append(row1, folder, sub);
+    const agents = s.running ? (s.agents || []) : [];
+    if (agents.length && s.id === activeId) {              // otevřená session: agenti jako podúlohy
+      const box = document.createElement('div'); box.className = 'agents';
+      for (const a of agents) {
+        const r = document.createElement('div'); r.className = 'agent' + (EXT_LABEL[a.type] ? ' ext ' + a.type : '') + (preview.agent() === a.id ? ' sel' : ''); r.dataset.agent = a.id;
+        r.addEventListener('click', (e) => { e.stopPropagation(); preview.showAgent(s.id, a.id); });
+        r.addEventListener('dblclick', (e) => e.stopPropagation()); r.title = `${a.type}${a.desc ? ': ' + a.desc : ''}`;
+        const d = document.createElement('span'); d.className = 'a-dot';
+        const n = document.createElement('span'); n.className = 'a-name'; n.textContent = a.desc || a.type;
+        const t = document.createElement('span'); t.className = 'a-info'; t.textContent = [a.tool && tr(a.tool), ago(a.started)].filter(Boolean).join(' · ');
+        if (EXT_LABEL[a.type]) { const k = document.createElement('span'); k.className = 'a-kind'; k.textContent = tr(EXT_LABEL[a.type]); r.append(d, k, n, t); } else r.append(d, n, t);
+        box.appendChild(r);
+      }
+      body.appendChild(box);
+    } else if (agents.length) {                            // ostatní: jen počet
+      const n = document.createElement('div'); n.className = 'agents-count'; n.textContent = '↳ ' + agentCount(agents.length);
+      body.appendChild(n);
+    }
+
+    const actions = document.createElement('div'); actions.className = 'actions';
+    const btn = (label, title, fn) => {
+      const b = document.createElement('button'); b.textContent = label; b.title = title;
+      b.addEventListener('click', (e) => { e.stopPropagation(); fn(); });
+      actions.appendChild(b);
+    };
+    if (s.running) btn('■', tr('Stop process'), () => orch.kill(s.id));
+    else {
+      btn('▶', tr(isShell(s) ? 'Start' : 'Resume conversation'), () => { orch.start(s.id); activate(s.id); });
+      if (s.kind === 'claude' || KIND_LABEL[s.kind]) btn('↻', tr('Start a new conversation in the same folder'), () => { orch.start(s.id, { fresh: true }); activate(s.id); });
+      btn('✕', tr('Remove from list'), () => removeSession(s.id));
+    }
+    if (!isRemote(s)) btn('📁', tr('Open folder'), () => orch.openFolder(s.cwd));
+
+    el.append(dot, body, actions);
+    el.addEventListener('click', () => activate(s.id));
+    sidebar.makeDraggable(el, { type: 'session', id: s.id });
+    return el;
+  };
+  sidebar.draw(list, itemEl);
+  list.scrollTop = keepTop;
+  for (const s of items) { const st = statusOf(s); if (st in counts) counts[st]++; }
+  const c = $('#counts'); c.textContent = '';
+  const add = (cls, txt) => { const sp = document.createElement('span'); sp.className = cls; sp.textContent = txt; c.appendChild(sp); };
+  add('total', `${items.length} ${items.length === 1 ? 'session' : 'sessions'}`);
+  if (counts.waiting) add('waiting', tr('{n} waiting for you', { n: counts.waiting }));
+  if (counts.running) add('running', tr('{n} working', { n: counts.running }));
+  if (counts.done) add('done', tr('{n} done', { n: counts.done }));
+  $('#empty').style.display = items.length && activeId ? 'none' : 'flex';
+  document.title = counts.waiting ? `(${counts.waiting}) Orch` : 'Orch';
+  renderTopbar();
+}
+
+function where(s) { return isRemote(s) ? `${s.host}:${s.cwd}` : s.cwd; }
+
+function renderTopbar() {
+  const bar = $('#topbar'); bar.textContent = '';
+  const s = activeId && sessions.get(activeId);
+  if (!s) return;
+  const st = statusOf(s);
+  const name = document.createElement('span'); name.className = 't-name'; name.textContent = s.name;
+  const status = document.createElement('span'); status.className = `t-status ${st}`;
+  status.textContent = tr(isShell(s) && s.running ? 'running' : STATUS[st]);
+  const folder = document.createElement('span'); folder.className = 't-folder'; folder.textContent = where(s);
+  bar.append(name, status, folder);
+
+  // údaje ze statusline Claude: model · větev | kontext | cena
+  const st2 = s.stats || {};
+  const stats = document.createElement('div'); stats.className = 't-stats';
+  const pill = (cls, text, title) => {
+    const el = document.createElement('span'); el.className = 'pill ' + cls; el.textContent = text;
+    if (title) el.title = title;
+    stats.appendChild(el); return el;
+  };
+  if (st2.model) {
+    const canSwitch = s.kind === 'claude' || s.kind === 'ssh';
+    const el = pill('model', st2.model + (s.running && canSwitch ? ' ▾' : ''), tr(!canSwitch ? 'Model' : s.running ? 'Change model' : 'Model (session not running)'));
+    if (s.running && (s.kind === 'claude' || s.kind === 'ssh')) {
+      el.classList.add('clickable');
+      el.addEventListener('click', (e) => { e.stopPropagation(); openModelMenu(el, s); });
+    }
+  }
+  if (st2.branch) pill('branch', st2.branch, tr('Git branch'));
+  if (st2.ctx !== null && st2.ctx !== undefined) {
+    const el = pill('ctx', '', tr('Context window usage: {pct} %', { pct: Math.round(st2.ctx) }));
+    el.append(meter(st2.ctx), document.createTextNode(`ctx ${Math.round(st2.ctx)}%`));
+  }
+  if (st2.cost !== null && st2.cost !== undefined) pill('cost', '$' + st2.cost.toFixed(2), tr('Cost of this session (API equivalent)'));
+  if (!isShell(s)) {
+    const el = pill('pv-btn' + (preview.isOpen() ? ' on' : ''), tr('Preview'), tr('Replies with markdown and math (Ctrl+Shift+M)'));
+    el.classList.add('clickable');
+    el.addEventListener('click', () => { preview.toggle(); renderTopbar(); });
+  }
+  bar.appendChild(stats);
+  renderLimits();
+}
+
+function meter(pct) {
+  const m = document.createElement('span'); m.className = 'meter' + (pct >= 80 ? ' hot' : pct >= 50 ? ' warm' : '');
+  const f = document.createElement('i'); f.style.width = Math.max(2, Math.min(100, pct)) + '%';
+  m.appendChild(f); return m;
+}
+
+function fmtReset(ts) {
+  if (!ts) return '';
+  const d = new Date(typeof ts === 'number' && ts < 1e12 ? ts * 1000 : ts);
+  if (isNaN(d)) return '';
+  const diff = d - Date.now();
+  if (diff <= 0) return '';
+  const h = Math.floor(diff / 3600e3), m = Math.floor((diff % 3600e3) / 60e3);
+  return h >= 24 ? tr('resets in {d} d {h} h', { d: Math.floor(h / 24), h: h % 24 }) : tr('resets in {h} h {m} min', { h, m });
+}
+
+let limits = null;
+// limity účtu: jeden tenký řádek vlevo dole, jen pro agenta otevřené session (Claude / Codex / Antigravity)
+const limitOwner = (key) => (key.startsWith('codex_') ? 'codex' : key.startsWith('agy_') ? 'agy' : 'claude');
+function renderLimits() {
+  const box = $('#limits'); box.textContent = '';
+  const s = activeId && sessions.get(activeId);
+  const owner = !s ? 'claude' : s.kind === 'codex' || s.kind === 'agy' ? s.kind : isShell(s) ? null : 'claude';
+  const items = owner && limits ? (limits.items || []).filter((it) => limitOwner(it.key) === owner && it.pct !== null && it.pct !== undefined) : [];
+  if (!items.length) { box.hidden = true; return; }
+  box.hidden = false;
+  const el = box;
+  const who = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' }[owner];
+  const lines = [];
+  for (const it of items) {
+    const label = owner === 'claude' ? limitLabel(it.key) : String(it.label || it.key).replace(/^(Codex|Antigravity)\s+/, '');
+    const g = document.createElement('span'); g.className = 'lim';
+    const l = document.createElement('span'); l.className = 'lim-label'; l.textContent = label;
+    g.append(l, meter(it.pct), document.createTextNode(Math.round(it.pct) + '%'));
+    el.appendChild(g);
+    lines.push(`${label}: ${Math.round(it.pct)} %${fmtReset(it.reset) ? ' (' + fmtReset(it.reset) + ')' : ''}`);
+  }
+  el.title = [tr('{who} account limits', { who }), ...lines].join('\n');
+}
+
+function limitLabel(key) {
+  if (key === 'five_hour') return '5 h';
+  if (key === 'seven_day') return tr('7 days');
+  const m = key.match(/^seven_day_(.+)$/);
+  if (m) {
+    const known = { opus: 'Opus', sonnet: 'Sonnet', fable: 'Fable', haiku: 'Haiku', overage_included: 'extra', oauth_apps: 'apps', cowork: 'Cowork' };
+    return '7 d · ' + (known[m[1]] || m[1].charAt(0).toUpperCase() + m[1].slice(1));
+  }
+  return key;
+}
+
+// ------------------------------------------------------------------ přepínač modelu
+const MODELS = [
+  { id: 'claude-fable-5-2', label: 'Fable 5.2', hint: 'most capable' },
+  { id: 'claude-opus-5-5', label: 'Opus 5.5', hint: '' },
+  { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', hint: 'faster, cheaper' },
+  { id: 'claude-haiku-5-5', label: 'Haiku 5.5', hint: 'fastest' },
+  { id: 'default', label: 'Default', hint: 'from settings' },
+];
+
+function openModelMenu(anchor, s) {
+  closeModelMenu();
+  const menu = document.createElement('div'); menu.id = 'model-menu';
+  const cur = (s.stats && s.stats.model || '').toLowerCase();
+  for (const m of MODELS) {
+    const it = document.createElement('div'); it.className = 'mm-item' + (cur && cur === m.label.toLowerCase() ? ' cur' : '');
+    const l = document.createElement('span'); l.textContent = tr(m.label);
+    const h = document.createElement('span'); h.className = 'mm-hint'; h.textContent = tr(m.hint);
+    it.append(l, h);
+    it.addEventListener('click', () => { closeModelMenu(); switchModel(s, m.id); });
+    menu.appendChild(it);
+  }
+  const sep = document.createElement('div'); sep.className = 'mm-sep'; menu.appendChild(sep);
+  const pick = document.createElement('div'); pick.className = 'mm-item';
+  pick.textContent = tr('Model and effort picker in Claude…');
+  const kb = document.createElement('kbd'); kb.textContent = 'Alt+P'; pick.appendChild(kb);
+  pick.addEventListener('click', () => { closeModelMenu(); orch.write(s.id, '\x1bp'); focusTerm(); });
+  menu.appendChild(pick);
+  if (s.status === 'running') {
+    const w = document.createElement('div'); w.className = 'mm-warn'; w.textContent = tr('Claude is working – the change applies to the next message.');
+    menu.appendChild(w);
+  }
+  document.body.appendChild(menu);
+  const r = anchor.getBoundingClientRect();
+  menu.style.top = (r.bottom + 6) + 'px';
+  menu.style.left = Math.min(r.left, window.innerWidth - menu.offsetWidth - 12) + 'px';
+  setTimeout(() => document.addEventListener('mousedown', outsideClose, true), 0);
+}
+function outsideClose(e) { if (!e.target.closest('#model-menu')) closeModelMenu(); }
+function closeModelMenu() {
+  const m = document.getElementById('model-menu'); if (m) m.remove();
+  document.removeEventListener('mousedown', outsideClose, true);
+}
+function focusTerm() { const t = terms.get(activeId); if (t) t.term.focus(); }
+
+function switchModel(s, modelId) {
+  if (!s.running) return;
+  // Ctrl+L vyčistí rozepsaný vstup, pak /model <id>; Enter zvlášť (jinak by ho Claude vzal jako vložený text)
+  orch.write(s.id, '\x0c');
+  setTimeout(() => orch.write(s.id, `/model ${modelId}`), 60);
+  setTimeout(() => orch.write(s.id, '\r'), 260);
+  focusTerm();
+}
+
+function removeSession(id) {
+  orch.remove(id);
+}
+
+function startRename(id) {
+  const s = sessions.get(id);
+  if (s) renameInline(document.querySelector(`.item[data-id="${id}"] .name`), s.name, (v) => orch.rename(id, v));
+}
+function renameInline(el, value, save) {
+  if (!el || renaming) return;
+  renaming = true;
+  const input = document.createElement('input');
+  input.value = value;
+  el.textContent = '';
+  el.appendChild(input);
+  input.focus(); input.select();
+  let done = false;
+  const finish = (ok) => {
+    if (done) return; done = true; renaming = false;
+    if (ok && input.value.trim()) save(input.value.trim());
+    renderList();
+    const t = terms.get(activeId); if (t) t.term.focus();
+  };
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') finish(true);
+    if (e.key === 'Escape') finish(false);
+  });
+  input.addEventListener('blur', () => finish(true));
+  input.addEventListener('click', (e) => e.stopPropagation());
+}
+
+// ------------------------------------------------------------------ modal "Nová session"
+let folderList = [];
+let filtered = [];
+let sel = 0;
+
+let localFolders = [];
+let remoteCache = {};          // host -> dirs
+async function openModal() {
+  localFolders = await orch.folders();
+  const hosts = await orch.sshHosts();
+  const dl = $('#f-hosts'); dl.textContent = '';
+  for (const h of hosts) { const o = document.createElement('option'); o.value = h; dl.appendChild(o); }
+  if (!$('#f-host').value && hosts[0]) $('#f-host').value = hosts[0];
+  $('#f-filter').value = '';
+  $('#f-name').value = '';
+  const cfg = await orch.config().catch(() => null);
+  (document.querySelector(`input[name=kind][value=${cfg?.main || 'claude'}]`) || document.querySelector('input[name=kind][value=claude]')).checked = true;
+  onKindChange();
+  $('#modal').hidden = false;
+  $('#f-filter').focus();
+}
+function currentKind() { return document.querySelector('input[name=kind]:checked').value; }
+async function onKindChange() {
+  const ssh = isRemote({ kind: currentKind() });
+  $('#f-sshrow').hidden = !ssh;
+  $('#f-browse').hidden = ssh;
+  $('#f-filter').placeholder = tr(ssh ? 'Remote folder – type to filter, or enter a path (~/project)' : 'Folder – type to filter, or paste a full path');
+  if (!ssh) { folderList = localFolders; filterFolders(); return; }
+  await loadRemoteDirs();
+}
+// nedávné složky zvoleného serveru + složky načtené ze serveru
+function remoteFolders(host) {
+  const recent = [...sessions.values()].filter((s) => isRemote(s) && s.host === host).sort((a, b) => b.createdAt - a.createdAt).map((s) => s.cwd);
+  const seen = new Set();
+  return [...recent.map((path) => ({ path, recent: true })), ...(remoteCache[host] || [])].filter((f) => !seen.has(f.path) && seen.add(f.path));
+}
+async function loadRemoteDirs(force) {
+  const host = $('#f-host').value.trim();
+  folderList = [];
+  if (!host) { filterFolders(); return; }
+  if (!force && remoteCache[host]) { folderList = remoteFolders(host); filterFolders(); return; }
+  const box = $('#f-list'); box.textContent = '';
+  const msg = document.createElement('div'); msg.className = 'opt muted'; msg.textContent = tr('Loading folders from {host}…', { host }); box.appendChild(msg);
+  const r = await orch.sshDirs(host);
+  if (host !== $('#f-host').value.trim() || !isRemote({ kind: currentKind() })) return;
+  if (!r.ok) {
+    box.textContent = ''; const d = document.createElement('div'); d.className = 'opt err';
+    d.textContent = tr('Connection failed: {err}', { err: r.error || tr('unknown error') }); box.appendChild(d); return;
+  }
+  remoteCache[host] = r.dirs.map((p) => ({ path: p }));
+  folderList = remoteFolders(host);
+  filterFolders();
+}
+function closeModal() {
+  $('#modal').hidden = true;
+  const t = terms.get(activeId); if (t) t.term.focus();
+}
+function filterFolders() {
+  const q = $('#f-filter').value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  filtered = folderList.filter((f) => q.every((p) => f.path.toLowerCase().includes(p)));
+  sel = 0;
+  drawFolders();
+}
+function drawFolders() {
+  const box = $('#f-list'); box.textContent = '';
+  filtered.forEach((f, i) => {
+    const o = document.createElement('div');
+    o.className = 'opt' + (i === sel ? ' sel' : '');
+    o.textContent = f.path;
+    if (f.recent) { const tg = document.createElement('span'); tg.className = 'tag'; tg.textContent = tr('recent'); o.appendChild(tg); }
+    o.addEventListener('click', () => { sel = i; drawFolders(); });
+    o.addEventListener('dblclick', () => { sel = i; createFromModal(); });
+    box.appendChild(o);
+  });
+  const cur = box.children[sel]; if (cur) cur.scrollIntoView({ block: 'nearest' });
+}
+async function createFromModal() {
+  const typed = $('#f-filter').value.trim().replace(/^"|"$/g, '');
+  const kind = currentKind();
+  const remote = isRemote({ kind });
+  const looksLikePath = remote ? /^(~|\/)/.test(typed) && !filtered.some((f) => f.path === typed) : /^[a-z]:\\|^\\\\/i.test(typed);
+  const cwd = looksLikePath ? typed : (filtered[sel] && filtered[sel].path);
+  if (!cwd) return;
+  const host = $('#f-host').value.trim();
+  if (remote && !host) { $('#f-host').focus(); return; }
+  try {
+    const s = await orch.create({ cwd, name: $('#f-name').value, kind, host });
+    sessions.set(s.id, s);
+    $('#modal').hidden = true;
+    activate(s.id);
+  } catch (err) {
+    $('#f-filter').style.borderColor = '#f85149';
+    setTimeout(() => { $('#f-filter').style.borderColor = ''; }, 1200);
+  }
+}
+
+$('#f-filter').addEventListener('input', filterFolders);
+for (const r of document.querySelectorAll('input[name=kind]')) r.addEventListener('change', onKindChange);
+$('#f-host').addEventListener('change', () => loadRemoteDirs());
+$('#f-host').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); loadRemoteDirs(true); $('#f-filter').focus(); } });
+$('#f-reload').addEventListener('click', () => loadRemoteDirs(true));
+$('#modal').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { e.preventDefault(); closeModal(); }
+  else if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(filtered.length - 1, sel + 1); drawFolders(); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(0, sel - 1); drawFolders(); }
+  else if (e.key === 'Enter') { e.preventDefault(); createFromModal(); }
+});
+$('#modal').addEventListener('mousedown', (e) => { if (e.target.id === 'modal') closeModal(); });
+$('#f-browse').addEventListener('click', async () => {
+  const p = await orch.pickFolder();
+  if (p) { $('#f-filter').value = p; filterFolders(); $('#f-name').focus(); }
+});
+$('#f-cancel').addEventListener('click', closeModal);
+$('#f-create').addEventListener('click', createFromModal);
+$('#btn-new').addEventListener('click', openModal);
+$('#btn-new2').addEventListener('click', openModal);
+
+// zkratky, když fokus není v terminálu
+document.addEventListener('keydown', (e) => {
+  if (!$('#modal').hidden || e.defaultPrevented) return;   // terminál už zkratku zpracoval
+  if (e.target && e.target.tagName === 'INPUT') return;
+  appShortcut(e);
+});
+
+// ------------------------------------------------------------------ splitter
+(() => {
+  const saved = Number(localStorage.getItem('sidebarW'));
+  if (saved) document.documentElement.style.setProperty('--sidebar-w', saved + 'px');
+  const sp = $('#splitter');
+  let drag = false;
+  sp.addEventListener('mousedown', (e) => { drag = true; sp.classList.add('drag'); e.preventDefault(); });
+  window.addEventListener('mousemove', (e) => {
+    if (!drag) return;
+    const w = Math.max(200, Math.min(600, e.clientX));
+    document.documentElement.style.setProperty('--sidebar-w', w + 'px');
+    localStorage.setItem('sidebarW', String(w));
+  });
+  window.addEventListener('mouseup', () => { if (drag) { drag = false; sp.classList.remove('drag'); fitActive(); } });
+})();
+
+new ResizeObserver(() => fitActive()).observe($('#terms'));
+
+// ------------------------------------------------------------------ události z main
+orch.onData((id, data) => getTerm(id).term.write(data));
+orch.onUpdate((s) => {
+  const prev = sessions.get(s.id);
+  sessions.set(s.id, s);
+  if (!prev) getTerm(s.id);
+  if (prev && prev.status !== s.status && (s.status === 'done' || s.status === 'waiting')) preview.finished(s.id);
+  if (s.id === activeId && s.attention) orch.setActive(s.id);
+  renderList();
+  if (prev) preview.agentsChanged(s.id);
+});
+orch.onRemoved((id) => {
+  sessions.delete(id);
+  const t = terms.get(id);
+  if (t) { disableWebgl(t); t.term.dispose(); t.el.remove(); terms.delete(id); }
+  if (activeId === id) {
+    activeId = null;
+    const next = ordered()[0] || [...sessions.values()][0];
+    if (next) activate(next.id, { auto: false });        // odebrání session nesmí spustit další
+  }
+  renderList();
+});
+orch.onFocus((id) => activate(id));
+orch.onLimits((l) => { limits = l; renderLimits(); });
+orch.limits().then((l) => { limits = l; renderLimits(); });
+setInterval(renderList, 15000);
+
+(async () => {
+  const cfg = await orch.config().catch(() => null);   // language before the first texts
+  I18N.setLang(cfg && cfg.lang); document.documentElement.lang = I18N.lang();
+  applyStatic();
+  const initial = await orch.list();
+  await sidebar.load();
+  if (document.readyState === 'loading') await new Promise((r) => document.addEventListener('DOMContentLoaded', r, { once: true }));   // počkat na preview.js
+  preview.apply();
+  for (const s of initial) {
+    sessions.set(s.id, s);
+    const t = getTerm(s.id);
+    if (!s.running) {
+      t.term.write(`\x1b[2m${isShell(s) ? tr('Terminal “{name}” is not running.', { name: s.name }) : tr('{kind} session “{name}” is not running.', { kind: KIND_LABEL[s.kind] || 'Claude', name: s.name })}\r\n`
+        + `${s.lastPrompt ? tr('Last prompt: {p}', { p: s.lastPrompt }) + '\r\n' : ''}`
+        + `${tr(isShell(s) ? 'Enter = start' : 'Enter = resume conversation')}\x1b[0m\r\n`);
+    }
+  }
+  const last = localStorage.getItem('active');
+  const first = sessions.has(last) ? last : (ordered()[0] || [...sessions.values()][0] || {}).id;
+  if (first) activate(first); else renderList();
+})();
+
+
+// ------------------------------------------------------------------ nastavení: hlavní agent, subagenti, stav CLI
+const CLI = [
+  { key: 'claude', name: 'Claude Code', login: 'claude', loginHint: 'type /login in Claude' },
+  { key: 'codex', name: 'OpenAI Codex', login: 'codex login', loginHint: 'codex login' },
+  { key: 'agy', name: 'Google Antigravity', login: 'agy', loginHint: 'run agy and choose Google OAuth' },
+];
+let stConfig = null, stStatus = null;
+async function openSettings(force) {
+  $('#settings').hidden = false;
+  stConfig = await orch.config();
+  if (!stStatus || force) { stStatus = null; drawSettings(); stStatus = await orch.cliStatus(!!force); }
+  drawSettings();
+}
+function drawSettings() {
+  const list = $('#st-list'); list.textContent = '';
+  for (const c of CLI) {
+    const st = stStatus && stStatus[c.key];
+    const row = document.createElement('div'); row.className = 'st-row' + (stConfig.main === c.key ? ' main' : '');
+    const name = document.createElement('div'); name.className = 'st-name';
+    const n = document.createElement('b'); n.textContent = c.name;
+    const v = document.createElement('span'); v.className = 'st-ver'; v.textContent = st?.version ? 'v' + st.version : '';
+    name.append(n, v);
+    const badges = document.createElement('div'); badges.className = 'st-badges';
+    const badge = (cls, text, title) => { const b = document.createElement('span'); b.className = 'st-badge ' + cls; b.textContent = text; if (title) b.title = title; badges.appendChild(b); };
+    if (!st) badge('wait', tr('checking…'));
+    else if (!st.installed) badge('bad', tr('not installed'));
+    else {
+      badge('ok', tr('installed'), st.path || '');
+      badge(st.logged ? 'ok' : 'bad', tr(st.logged ? 'signed in' : 'not signed in'), st.logged ? '' : tr('Sign in: {hint}', { hint: tr(c.loginHint) }));
+      if (st.detail || st.left) { const d = document.createElement('span'); d.className = 'st-detail'; d.textContent = st.left !== null && st.left !== undefined ? tr('{pct} % of the weekly limit left', { pct: st.left }) : st.detail; badges.appendChild(d); }
+    }
+    const ctl = document.createElement('div'); ctl.className = 'st-ctl';
+    const mainL = document.createElement('label'); mainL.title = tr('Main agent of new sessions');
+    const mainR = document.createElement('input'); mainR.type = 'radio'; mainR.name = 'st-main'; mainR.checked = stConfig.main === c.key;
+    mainR.disabled = !!st && !st.installed;
+    mainR.addEventListener('change', () => saveSettings({ main: c.key }));
+    mainL.append(mainR, document.createTextNode(tr('main')));
+    const subL = document.createElement('label'); subL.title = tr('Available as a subagent to the other main agents');
+    const subC = document.createElement('input'); subC.type = 'checkbox'; subC.checked = !!stConfig.sub[c.key];
+    subC.disabled = !!st && !st.installed;
+    subC.addEventListener('change', () => saveSettings({ sub: { ...stConfig.sub, [c.key]: subC.checked } }));
+    subL.append(subC, document.createTextNode(tr('subagent')));
+    ctl.append(mainL, subL);
+    if (st && st.installed && !st.logged) {
+      const b = document.createElement('button'); b.textContent = tr('Sign in'); b.title = tr('Opens a terminal with: {cmd}', { cmd: c.login });
+      b.addEventListener('click', () => loginCli(c));
+      ctl.appendChild(b);
+    }
+    row.append(name, badges, ctl);
+    list.appendChild(row);
+  }
+  const opt = document.createElement('label'); opt.className = 'st-opt';
+  const pc = document.createElement('input'); pc.type = 'checkbox'; pc.checked = !!stConfig.peers;
+  pc.addEventListener('change', () => saveSettings({ peers: pc.checked }));
+  const txt = document.createElement('span');
+  txt.innerHTML = '<b>' + tr('Agents in the same folder can message each other') + '</b>' + tr(' – each session gets a <code>peer</code> agent: “call agent XY” puts the message into XY’s chat and returns its reply.');
+  opt.append(pc, txt); list.appendChild(opt);
+  $('#st-hint').textContent = stStatus ? tr('Changing the main agent applies to new sessions; subagents to sessions started afterwards.') : '';
+  $('#st-lang').value = stConfig.lang === 'cs' ? 'cs' : 'en';
+}
+async function saveSettings(patch) {
+  stConfig = await orch.setConfig({ ...stConfig, ...patch });
+  drawSettings();
+}
+async function loginCli(c) {
+  const folders = await orch.folders();
+  const cwd = (folders[0] && folders[0].path) || 'C:\\';
+  const s = await orch.create({ cwd, kind: 'shell', name: tr('sign in {name}', { name: c.name }) });
+  sessions.set(s.id, s);
+  $('#settings').hidden = true;
+  activate(s.id);
+  setTimeout(() => orch.write(s.id, c.login + '\r'), 800);
+}
+$('#btn-settings').addEventListener('click', () => openSettings(false));
+$('#st-refresh').addEventListener('click', () => openSettings(true));
+$('#st-close').addEventListener('click', () => { $('#settings').hidden = true; focusTerm(); });
+$('#settings').addEventListener('mousedown', (e) => { if (e.target.id === 'settings') $('#settings').hidden = true; });
+$('#settings').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); $('#settings').hidden = true; focusTerm(); } });
+
+
+// ------------------------------------------------------------------ aktualizace (nainstalovaná verze z GitHub Releases)
+function renderUpdate(u) {
+  const box = $('#update'); box.textContent = '';
+  if (!u) { box.hidden = true; return; }
+  box.hidden = false;
+  if (u.status === 'ready') {
+    const t = document.createElement('span'); t.textContent = tr('New version {v} is ready', { v: u.version });
+    const b = document.createElement('button'); b.className = 'primary'; b.textContent = tr('Restart and update');
+    b.title = tr('Orch closes, installs the new version and starts again. Running sessions resume after the restart.');
+    b.addEventListener('click', () => { b.disabled = true; b.textContent = tr('Installing…'); orch.installUpdate(); });
+    box.append(t, b);
+  } else {
+    box.textContent = tr('Downloading new version {v}{pct}…', { v: u.version || '', pct: u.pct ? ` (${u.pct} %)` : '' });
+  }
+}
+let updateState = null;
+orch.onUpdateState((u) => { updateState = u; renderUpdate(u); });
+orch.update().then((u) => { updateState = u; renderUpdate(u); });
+
+// ------------------------------------------------------------------ language (English by default, Czech in Settings)
+// static texts in index.html are English; the original is remembered so switching back works
+function applyStatic() {
+  const skip = '#list, #topbar, #st-list, #f-list, #counts, #limits, #update, #pv-body, #terms .term, #model-menu';
+  for (const el of document.body.querySelectorAll('*')) {
+    if (el.closest(skip)) continue;
+    for (const a of ['title', 'placeholder']) {
+      if (!el.hasAttribute(a)) continue;
+      const k = 'i18n' + a[0].toUpperCase() + a.slice(1);
+      if (el.dataset[k] === undefined) el.dataset[k] = el.getAttribute(a);
+      el.setAttribute(a, tr(el.dataset[k]));
+    }
+    for (const n of el.childNodes) {
+      if (n.nodeType !== 3 || !n.textContent.trim()) continue;
+      if (n.i18n === undefined) n.i18n = n.textContent.trim();
+      n.textContent = n.textContent.replace(n.textContent.trim(), tr(n.i18n));
+    }
+  }
+}
+function setLanguage(lang) {
+  I18N.setLang(lang);
+  document.documentElement.lang = I18N.lang();
+  applyStatic();
+  renderList();
+  renderUpdate(updateState);
+  preview.load(true);
+}
+$('#st-lang').addEventListener('change', async (e) => {
+  setLanguage(e.target.value);
+  await saveSettings({ lang: e.target.value });   // překreslí i otevřené nastavení
+});
+orch.version().then((v) => { $('#st-version').textContent = 'v' + v; });

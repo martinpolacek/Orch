@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:">
+  <title>Orch</title>
+  <link rel="stylesheet" href="../../node_modules/@xterm/xterm/css/xterm.css">
+  <link rel="stylesheet" href="../../node_modules/katex/dist/katex.min.css">
+  <link rel="stylesheet" href="../../node_modules/markdown-it-texmath/css/texmath.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute">
+    <symbol id="spark" viewBox="0 0 24 24">
+      <g stroke="currentColor" stroke-width="2.6" stroke-linecap="round">
+        <path d="M12 2.5v6.2M12 15.3v6.2M2.5 12h6.2M15.3 12h6.2M5.3 5.3l4.4 4.4M14.3 14.3l4.4 4.4M18.7 5.3l-4.4 4.4M9.7 14.3l-4.4 4.4"/>
+      </g>
+    </symbol>
+  </svg>
+
+  <aside id="sidebar">
+    <header>
+      <div class="brand"><svg><use href="#spark"/></svg>Orch</div>
+      <button id="btn-settings" title="Settings – main agent and CLI status">⚙</button>
+      <button id="btn-new" title="New session (Ctrl+Shift+T)">+ New</button>
+    </header>
+    <div id="counts-row"><div id="counts"></div><button id="btn-group" title="New folder in the list">+ folder</button></div>
+    <div id="list"></div>
+    <div id="update" hidden></div>
+    <div id="limits" hidden title="Account limits"></div>
+    <footer>
+      <span><kbd>Ctrl+Shift+T</kbd> new</span>
+      <span><kbd>Ctrl+Tab</kbd> switch</span>
+      <span><kbd>F2</kbd> rename</span>
+    </footer>
+  </aside>
+  <div id="splitter"></div>
+  <section id="main">
+    <div id="topbar"></div>
+    <div id="work">
+    <main id="terms">
+      <div id="empty">
+        <svg><use href="#spark"/></svg>
+        <h1>What are we working on?</h1>
+        <p>Open an agent in a project folder – all sessions then live in the left panel.</p>
+        <button id="btn-new2" class="primary">+ New session</button>
+        <div class="hint"><kbd>Ctrl+Shift+T</kbd></div>
+      </div>
+    </main>
+    <div id="pv-split" hidden></div>
+    <aside id="preview" hidden>
+      <div class="pv-head"><select id="pv-view" title="What to show"><option value="">Conversation</option></select><span id="pv-state"></span><button id="pv-reload" title="Reload">↻</button><button id="pv-close" title="Close (Ctrl+Shift+M)">✕</button></div>
+      <div id="pv-body"></div>
+    </aside>
+    </div>
+  </section>
+
+  <div id="modal" hidden>
+    <div class="dialog">
+      <h2>New session</h2>
+      <div class="row">
+        <div class="kind">
+          <label><input type="radio" name="kind" value="claude" checked>Claude</label>
+          <label><input type="radio" name="kind" value="codex">Codex</label>
+          <label><input type="radio" name="kind" value="agy">Antigravity</label>
+          <label><input type="radio" name="kind" value="ssh">Claude over SSH</label>
+          <label><input type="radio" name="kind" value="sshshell">Terminal over SSH</label>
+          <label><input type="radio" name="kind" value="shell">CMD</label>
+        </div>
+      </div>
+      <div class="row" id="f-sshrow" hidden>
+        <input id="f-host" list="f-hosts" placeholder="Host (from ~/.ssh/config or user@host)" autocomplete="off" spellcheck="false">
+        <datalist id="f-hosts"></datalist>
+        <button id="f-reload" title="Reload folders">Load folders</button>
+      </div>
+      <div class="row">
+        <input id="f-filter" placeholder="Folder – type to filter, or paste a full path" autocomplete="off" spellcheck="false">
+        <button id="f-browse" title="Choose folder…">Browse…</button>
+      </div>
+      <div id="f-list"></div>
+      <div class="row">
+        <input id="f-name" placeholder="Session name (optional)" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="row end">
+        <span class="hint">↑↓ select · Enter create · Esc cancel</span>
+        <button id="f-cancel">Cancel</button>
+        <button id="f-create" class="primary">Create</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="settings" hidden>
+    <div class="dialog">
+      <h2><span>Settings</span> <span id="st-version"></span></h2>
+      <p class="st-note">The main agent runs in the terminal of new sessions; the other enabled ones are available to it as subagents.</p>
+      <div id="st-list"></div>
+      <div class="row end">
+        <span class="hint" id="st-hint"></span>
+        <label class="st-lang"><span>Language</span> <select id="st-lang"><option value="en">English</option><option value="cs">Čeština</option></select></label>
+        <button id="st-refresh" title="Re-check CLI status">Refresh status</button>
+        <button id="st-close" class="primary">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="../../node_modules/@xterm/xterm/lib/xterm.js"></script>
+  <script src="../../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+  <script src="../../node_modules/@xterm/addon-unicode11/lib/addon-unicode11.js"></script>
+  <script src="../../node_modules/@xterm/addon-web-links/lib/addon-web-links.js"></script>
+  <script src="../../node_modules/@xterm/addon-webgl/lib/addon-webgl.js"></script>
+  <script src="../../node_modules/katex/dist/katex.min.js"></script>
+  <script src="../../node_modules/markdown-it/dist/browser/markdown-it.umd.min.js"></script>
+  <script src="../../node_modules/markdown-it-texmath/texmath.js"></script>
+  <script src="../i18n.js"></script>
+  <script src="sidebar.js"></script>
+  <script src="renderer.js"></script>
+  <script src="preview.js"></script>
+</body>
+</html>
