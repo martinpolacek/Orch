@@ -3,6 +3,7 @@
   "productName": "Orch",
   "version": "0.3.0",
   "description": "Orch – one window for all Claude Code, Codex and Antigravity sessions: sidebar with state, terminal, preview, cross-CLI subagents",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/martinpolacek/Orch.git"

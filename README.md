@@ -87,3 +87,6 @@ and screenshots; more scenarios are enabled by the `ORCH_SMOKE_*` variables in `
 **Releases:** every push to `main` runs the [workflow](.github/workflows/release.yml), which sets the version to
 `major.minor.<run number>` (major.minor from `package.json`), builds the installer and publishes it as a GitHub Release.
 Installed copies download it themselves.
+
+## License
+[MIT](LICENSE)
