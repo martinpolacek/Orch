@@ -10,7 +10,7 @@ on:
     paths-ignore:
       - '**.md'
       - LICENSE
-      - assets/hero.png
+      - assets/banner.png
   workflow_dispatch:
 
 permissions:

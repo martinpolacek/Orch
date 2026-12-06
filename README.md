@@ -1,6 +1,6 @@
 # Orch
 
-![Orch – one window for all your coding agent sessions](assets/hero.png)
+![Orch – one window for all your coding agents](assets/banner.png)
 
 One window for all your **Claude Code**, **OpenAI Codex** and **Google Antigravity** sessions (Windows):
 a sidebar with every session and its state (working / waiting for you / done), folder and name; the terminal
