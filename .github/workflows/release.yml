@@ -6,6 +6,11 @@ name: Release
 on:
   push:
     branches: [main]
+    # documentation-only changes do not need a new app release
+    paths-ignore:
+      - '**.md'
+      - LICENSE
+      - assets/hero.png
   workflow_dispatch:
 
 permissions:
