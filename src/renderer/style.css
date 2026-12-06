@@ -1,8 +1,8 @@
 :root {
-  /* teplá paleta ve stylu claude.ai (dark) */
-  --bg: #262624;          /* hlavní plocha / terminál */
+  /* warm palette in claude.ai style (dark) */
+  --bg: #262624;          /* main area / terminal */
   --side: #1f1e1d;        /* sidebar */
-  --raised: #30302e;      /* hover, karty */
+  --raised: #30302e;      /* hover, cards */
   --raised2: #3a3936;
   --border: #3d3c38;
   --border-soft: #2f2e2b;
@@ -10,7 +10,7 @@
   --text2: #c2c0b6;
   --text3: #8f8c84;
   --text4: #6b6862;
-  --clay: #d97757;        /* akcent (Claude Code oranžová) */
+  --clay: #d97757;        /* accent (Claude Code orange) */
   --clay-hover: #e0876a;
   --clay-dim: #d9775733;
   --waiting: #d97757;
@@ -97,7 +97,7 @@ kbd { font: 10.5px var(--mono); color: var(--text3); background: var(--raised); 
 .item .actions button:hover { background: var(--raised2); color: var(--text); }
 .item .name input { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--clay); border-radius: 6px; padding: 0 4px; width: 100%; outline: none; }
 
-/* ---------------- hlavní plocha */
+/* ---------------- main area */
 #main { display: grid; grid-template-rows: var(--bar-h) minmax(0, 1fr); min-width: 0; min-height: 0; background: var(--bg); }
 #topbar { display: flex; align-items: center; gap: 10px; padding: 0 150px 0 16px; -webkit-app-region: drag;
   border-bottom: 1px solid var(--border-soft); min-width: 0; }
@@ -117,7 +117,7 @@ kbd { font: 10.5px var(--mono); color: var(--text3); background: var(--raised); 
 .meter i { display: block; height: 100%; border-radius: 3px; background: var(--text3); }
 .meter.warm i { background: var(--running); }
 .meter.hot i { background: var(--clay); }
-/* limity účtu: jeden tenký řádek vlevo dole */
+/* account limits: one thin line at bottom left */
 #limits { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 6px 14px; border-top: 1px solid var(--border-soft); font-size: 11px; color: var(--text3); }
 #limits[hidden] { display: none; }
 #limits .lim { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; font-family: var(--mono); color: var(--text2); }
@@ -186,10 +186,10 @@ kbd { font: 10.5px var(--mono); color: var(--text3); background: var(--raised); 
 .flash { position: absolute; right: 22px; bottom: 14px; background: var(--raised2); color: var(--text); border: 1px solid var(--border);
   border-radius: 8px; padding: 6px 12px; font-size: 12px; opacity: 0; transform: translateY(6px); transition: opacity .15s, transform .15s; pointer-events: none; z-index: 5; }
 .flash.show { opacity: 1; transform: none; }
-/* xterm.css má viewport natvrdo #000 – prosvítal jako černá linka pod posledním řádkem (výška není násobek řádku) */
+/* xterm.css hardcodes the viewport to #000 – it showed through as a black line under the last row (height is not a multiple of the row height) */
 .term .xterm .xterm-viewport { background-color: var(--bg); }
 
-/* ---------------- panel Náhled */
+/* ---------------- Preview panel */
 #work { display: flex; min-width: 0; min-height: 0; }
 #work #terms { flex: 1 1 0; }
 #pv-split { flex: 0 0 1px; cursor: col-resize; background: var(--border-soft); position: relative; }
@@ -221,7 +221,7 @@ kbd { font: 10.5px var(--mono); color: var(--text3); background: var(--raised); 
 .pv-img { color: var(--text4); }
 .pill.pv-btn.on { background: var(--clay-dim); color: #f0a488; }
 
-/* ---------------- agenti v sidebaru */
+/* ---------------- agents in the sidebar */
 .agents { margin-top: 6px; border-left: 1px solid var(--border); padding-left: 10px; display: grid; gap: 3px; }
 .agent { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 12px; color: var(--text2); }
 .a-dot { flex: 0 0 6px; height: 6px; border-radius: 50%; background: var(--running); animation: pulse 1.1s ease-in-out infinite; }
@@ -245,7 +245,7 @@ kbd { font: 10.5px var(--mono); color: var(--text3); background: var(--raised); 
 .pv-tool pre { margin: 0; padding: 8px 10px; border-top: 1px solid var(--border-soft); font: 11.5px/1.45 var(--mono); color: var(--text2); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow-y: auto; }
 .pv-tool pre.out { color: var(--text3); }
 
-/* ---------------- složky a přesouvání v sidebaru */
+/* ---------------- folders and moving in the sidebar */
 .grp { margin-bottom: 4px; }
 .grp-head { position: relative; display: flex; align-items: center; gap: 7px; padding: 5px 8px; border-radius: 8px; cursor: pointer; color: var(--text3); user-select: none; }
 .grp-head:hover { background: #2a2927; color: var(--text2); }
@@ -270,24 +270,24 @@ kbd { font: 10.5px var(--mono); color: var(--text3); background: var(--raised); 
 .drop-into { background: var(--clay-dim) !important; outline: 1px dashed var(--clay); outline-offset: -1px; }
 #list.drop-end::after { content: ""; display: block; height: 2px; background: var(--clay); margin: 2px 4px; }
 
-/* scrollbar terminálu pořád viditelný (xterm ho jinak po chvíli schová); bez .fade = není co posouvat */
+/* terminal scrollbar always visible (xterm otherwise hides it after a while); without .fade = nothing to scroll */
 .term .xterm .xterm-scrollable-element > .scrollbar.vertical.invisible.fade { opacity: 1; pointer-events: auto; }
 .term .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider { border-radius: 5px; }
 
-/* řádek s názvem: zkracuje se jen název, štítek a stav se nezalamují */
+/* name row: only the name is truncated, the label and status don't wrap */
 .row1 { min-width: 0; }
 .item .name { flex: 0 1 auto; min-width: 24px; }
 .item .kind-shell, .item .badge { flex: 0 0 auto; white-space: nowrap; }
 
 .item .folder span { direction: ltr; unicode-bidi: isolate; }
 
-/* Codex jako subagent Clauda */
+/* Codex as a Claude subagent */
 .agent .a-kind { flex: 0 0 auto; font-size: 10px; line-height: 14px; padding: 0 5px; border-radius: 4px; background: #1f3b33; color: #7fd1b0; }
 .agent.codex .a-dot { background: #4fb38c; }
 .agent.antigravity .a-kind { background: #1f2c45; color: #8fb4f0; }
 .agent.antigravity .a-dot { background: #5b8def; }
 
-/* nastavení */
+/* settings */
 #btn-settings { padding: 2px 8px; font-size: 15px; line-height: 1; margin-left: auto; margin-right: 6px; background: transparent; border-color: transparent; color: var(--text3); }
 #btn-settings:hover { color: var(--text); background: var(--raised2); }
 #settings { position: fixed; inset: 0; background: #0f0e0dcc; backdrop-filter: blur(2px); display: flex; align-items: flex-start; justify-content: center; padding-top: 12vh; z-index: 50; }
@@ -308,7 +308,7 @@ kbd { font: 10.5px var(--mono); color: var(--text3); background: var(--raised); 
 .st-ctl label { display: flex; gap: 5px; align-items: center; color: var(--text2); cursor: pointer; font-size: 13px; }
 .st-ctl input { accent-color: var(--clay); }
 .st-ctl button { font-size: 12px; padding: 2px 10px; }
-/* štítky Codex / Antigravity session a subagent Claude */
+/* labels for Codex / Antigravity sessions and the Claude subagent */
 .item .kind-shell.k-codex { background: #1f3b33; color: #7fd1b0; border-color: #2c5246; }
 .item .kind-shell.k-agy { background: #1f2c45; color: #8fb4f0; border-color: #2e4166; }
 .agent.claude .a-kind { background: #43291f; color: #f0a98a; }
@@ -320,7 +320,7 @@ kbd { font: 10.5px var(--mono); color: var(--text3); background: var(--raised); 
 .agent.peer .a-kind { background: #3a3326; color: #e6c98a; }
 .agent.peer .a-dot { background: #d9b45a; }
 
-/* nabídka aktualizace */
+/* update offer */
 #update { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 14px; border-top: 1px solid var(--border-soft); font-size: 12px; color: var(--text2); }
 #update[hidden] { display: none; }
 #update button { font-size: 12px; padding: 3px 10px; }
@@ -330,3 +330,8 @@ kbd { font: 10.5px var(--mono); color: var(--text3); background: var(--raised); 
 .st-lang { display: flex; align-items: center; gap: 6px; color: var(--text3); font-size: 12.5px; white-space: nowrap; }
 .st-lang select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 3px 6px; }
 #settings .row.end button { white-space: nowrap; }
+
+/* dark horizontal scrollbars in the preview (code blocks, wide tables and formulas) */
+#preview ::-webkit-scrollbar { height: 8px; width: 8px; background: transparent; }
+#preview ::-webkit-scrollbar-thumb { background: var(--raised2); border-radius: 4px; }
+#preview ::-webkit-scrollbar-corner { background: transparent; }

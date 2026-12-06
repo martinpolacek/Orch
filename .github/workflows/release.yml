@@ -11,6 +11,8 @@ on:
       - '**.md'
       - LICENSE
       - assets/banner.png
+      - assets/demo.gif
+      - assets/screenshot.png
   workflow_dispatch:
 
 permissions:
@@ -41,8 +43,30 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Code signing (Azure Trusted Signing) turns on when the secrets/variables from SIGNING.md are set;
+      # without them the installer is built unsigned.
       - name: Build installer
-        run: npx electron-builder --win nsis --publish never
+        shell: bash
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          SIGN_ENDPOINT: ${{ vars.AZURE_SIGN_ENDPOINT }}
+          SIGN_ACCOUNT: ${{ vars.AZURE_SIGN_ACCOUNT }}
+          SIGN_PROFILE: ${{ vars.AZURE_SIGN_PROFILE }}
+          SIGN_PUBLISHER: ${{ vars.AZURE_SIGN_PUBLISHER }}
+        run: |
+          sign=()
+          if [ -n "$AZURE_CLIENT_SECRET" ] && [ -n "$SIGN_ENDPOINT" ]; then
+            echo "Signing with Azure Trusted Signing"
+            sign=(-c.win.azureSignOptions.endpoint="$SIGN_ENDPOINT"
+                  -c.win.azureSignOptions.codeSigningAccountName="$SIGN_ACCOUNT"
+                  -c.win.azureSignOptions.certificateProfileName="$SIGN_PROFILE"
+                  -c.win.azureSignOptions.publisherName="$SIGN_PUBLISHER")
+          else
+            echo "No signing secrets – building an unsigned installer"
+          fi
+          npx electron-builder --win nsis --publish never "${sign[@]}"
 
       # one step creates the release and uploads all files (electron-builder's own publishing
       # creates the release from several parallel uploads, which GitHub rejects as a duplicate)

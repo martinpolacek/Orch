@@ -1,12 +1,12 @@
-// Most mezi Claude a cizím agentem (OpenAI Codex, Google Antigravity). Volá ho subagent "codex" / "antigravity"
-// (viz --agents v main.js) nástrojem Bash, úkol jde na stdin:
-//   node ext-agent.js --engine codex|agy --desc "krátký popis" [--sandbox read-only|workspace-write] [--model M] [--resume <vlákno>] <<'TASK'
-//   …zadání…
+// Bridge between Claude and a foreign agent (OpenAI Codex, Google Antigravity). Called by the "codex" / "antigravity" subagent
+// (see --agents in main.js) via the Bash tool, the task goes to stdin:
+//   node ext-agent.js --engine codex|agy --desc "short description" [--sandbox read-only|workspace-write] [--model M] [--resume <thread>] <<'TASK'
+//   …task…
 //   TASK
-//   node ext-agent.js --wait <běh>          … čekat dál na běh, který ještě neskončil
-// Agent běží jako samostatný proces, takže smí trvat déle než časový limit jednoho příkazu Bash:
-// po WAIT_S sekundách se vypíše AGENT_STILL_RUNNING a příkaz pro další čekání.
-// V session z Orch (proměnné ORCH_*) se průběh hlásí do Orch => agent je vidět v sidebaru a v Náhledu.
+//   node ext-agent.js --wait <run>          … keep waiting for a run that has not finished yet
+// The agent runs as a separate process, so it may take longer than the time limit of a single Bash command:
+// after WAIT_S seconds it prints AGENT_STILL_RUNNING and the command to keep waiting.
+// In a session from Orch (ORCH_* variables) progress is reported to Orch => the agent is visible in the sidebar and in the Preview.
 const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -16,9 +16,9 @@ const crypto = require('crypto');
 const argv = process.argv.slice(2);
 const opt = (name, def) => { const i = argv.indexOf('--' + name); return i >= 0 && argv[i + 1] !== undefined ? argv[i + 1] : def; };
 const SELF = __filename.replace(/\\/g, '/');
-const WAIT_S = Number(process.env.ORCH_AGENT_WAIT_S) || 540;     // < 10 min limit nástroje Bash
+const WAIT_S = Number(process.env.ORCH_AGENT_WAIT_S) || 540;     // < 10 min limit of the Bash tool
 const STATE = path.join(os.tmpdir(), 'orch-ext-agents');
-// trvalé záznamy (Antigravity nemá čitelný přepis na disku) – Orch je čte pro Náhled
+// persistent logs (Antigravity has no readable transcript on disk) – Orch reads them for the Preview
 const LOGS = process.env.ORCH_AGENT_LOGS || path.join(os.tmpdir(), 'orch-agent-logs');
 const RUN_RE = /^(codex|agy|claude)-[0-9a-f]{8}$/;
 
@@ -45,9 +45,9 @@ function findExe(names, fallback) {
 }
 const win = process.platform === 'win32';
 
-// ------------------------------------------------------------------ motory
+// ------------------------------------------------------------------ engines
 const ENGINES = {
-  // Claude jako subagent Codexu / Antigravity: auto režim (bezpečné akce schvaluje klasifikátor), read-only = bez úprav souborů
+  // Claude as a Codex / Antigravity subagent: auto mode (a classifier approves safe actions), read-only = no file edits
   claude: {
     label: 'Claude',
     exe: () => findExe(win ? ['claude.exe'] : ['claude'], path.join(os.homedir(), '.local', 'bin', win ? 'claude.exe' : 'claude')),
@@ -59,7 +59,7 @@ const ENGINES = {
       return a;
     },
     stdin: (task) => task,
-    env(env) {                                         // proměnné rodičovské Claude session nesmí prosáknout
+    env(env) {                                         // variables of the parent Claude session must not leak
       for (const k of Object.keys(env)) if (k === 'CLAUDECODE' || /^CLAUDE_CODE_(CHILD|SESSION|MESSAGING|ENTRYPOINT|EXECPATH|SSE)/.test(k)) delete env[k];
       return env;
     },
@@ -71,7 +71,7 @@ const ENGINES = {
         : /^(Read|Grep|Glob)$/.test(n) ? 'reading' : /^Web/.test(n) ? 'search' : n === 'Agent' ? 'agent' : n;
     },
     thread: (e) => (e.type === 'system' && e.subtype === 'init' ? e.session_id : ''),
-    error: (e) => (e.type === 'result' && e.is_error ? String(e.result || e.subtype || 'chyba') : ''),
+    error: (e) => (e.type === 'result' && e.is_error ? String(e.result || e.subtype || 'error') : ''),
     result(e) {
       if (e.type !== 'result') return null;
       let text = String(e.result || '').trim();
@@ -88,7 +88,7 @@ const ENGINES = {
       if (resume) a.push('resume', resume);
       a.push('--json', '--skip-git-repo-check', '-o', last);
       if (model) a.push('-m', model);
-      a.push('-');                                       // zadání ze stdin
+      a.push('-');                                       // task from stdin
       return a;
     },
     stdin: (task) => task,
@@ -99,13 +99,13 @@ const ENGINES = {
     },
     thread: (e) => (e.type === 'thread.started' ? e.thread_id : ''),
     error: (e) => ((e.type === 'turn.failed' || e.type === 'error') ? String(e.error?.message || e.message || '') : ''),
-    result: () => null,                                   // konec = konec procesu + soubor -o
+    result: () => null,                                   // end = process exit + the -o file
   },
   agy: {
     label: 'Antigravity',
     exe: () => findExe(win ? ['agy.exe'] : ['agy'], path.join(process.env.LOCALAPPDATA || '', 'agy', 'bin', 'agy.exe')),
-    // read-only: výchozí režim (rizikové příkazy se v headless odmítnou) + zákaz nástrojů, které zapisují soubory
-    // (režim plan skončí bez odpovědi); jinak úpravy ve složce a příkazy v sandboxu
+    // read-only: default mode (risky commands are rejected in headless) + deny tools that write files
+    // (plan mode ends without a reply); otherwise edits in the folder and commands in the sandbox
     args({ sandbox, model, resume }) {
       const a = ['--input-format', 'stream-json', '--output-format', 'stream-json'];
       if (sandbox === 'read-only') {
@@ -137,7 +137,7 @@ const ENGINES = {
   },
 };
 
-// ------------------------------------------------------------------ start / čekání
+// ------------------------------------------------------------------ start / wait
 const waitId = opt('wait', '');
 if (waitId) {
   if (!RUN_RE.test(waitId)) fail('invalid run id for --wait');
@@ -236,7 +236,7 @@ function follow(runId, st, child) {
     read();
     const done = child ? exited : !alive(st.pid);
     if (done) { read(); return finish(); }
-    // Antigravity po výsledku někdy nekončí (známá chyba print módu) => po chvíli ukončit sami
+    // Antigravity sometimes does not exit after the result (known print-mode bug) => kill it ourselves after a moment
     if (result && Date.now() - resultAt > 3000) { try { process.kill(st.pid); } catch { } return finish(); }
     if ((Date.now() - t0) / 1000 > WAIT_S) {
       await queue;

@@ -8,12 +8,16 @@ next to it; and an optional preview of the conversation with rendered markdown a
 
 The UI is in English; Czech can be switched on in ⚙ Settings.
 
+![Orch in action: sessions with live state, subagents, preview and settings](assets/demo.gif)
+
+<sub>Screens use demo data.</sub>
+
 ## Install
 Download `Orch-Setup-<version>.exe` from [Releases](https://github.com/martinpolacek/Orch/releases/latest) and run it.
 It installs for the current user only (no administrator rights) and creates desktop and Start menu shortcuts.
 
-The installer is not code-signed, so Windows SmartScreen may warn the first time
-("More info" → "Run anyway").
+The installer is not code-signed yet, so Windows SmartScreen may warn the first time
+("More info" → "Run anyway"). Signing is prepared in the release workflow (see [SIGNING.md](SIGNING.md)).
 
 **Updates:** an installed Orch checks for a new version at start and then every 3 hours, downloads it in the
 background and offers **Restart and update** in the bottom left. Running sessions resume after the restart.
@@ -44,6 +48,8 @@ Session states: **waiting for you** (the agent needs a permission or an answer) 
 Closed sessions stay in the list: **Enter** in their terminal / ▶ resumes the conversation, ↻ starts a new one
 in the same folder. Sessions and folders in the list can be dragged; **+ folder** groups them.
 The bottom left shows the account limits of the agent of the open session.
+
+![Orch: a Claude session with Codex and Antigravity subagents and the preview panel](assets/screenshot.png)
 
 ## Settings ⚙
 - **main** – the agent that runs in new sessions (Claude / Codex / Antigravity); **subagent** – who may be called by the others.
@@ -76,6 +82,38 @@ installed on the server. Pasted images and files are uploaded with `scp` to `/tm
 - Claude's state comes from hooks (`claude --settings %TEMP%\orch\hooks.json`; the global settings are not changed),
   Codex and Antigravity are tracked from terminal signals and their conversation logs on disk.
 - Data: `%APPDATA%\Orch` (sessions, layout, settings, limits); pasted images in `%TEMP%\orch\pastes`.
+
+## Security and privacy
+Orch is a local window around the official CLIs. It has no account, no server and no telemetry.
+
+**Network.** Orch itself only checks GitHub Releases for updates. Everything else goes through the CLIs you run
+(Claude Code, Codex, Antigravity) and their own accounts. The settings dialog runs `claude auth status`,
+`codex login status` and `agy usage` to show whether each CLI is signed in; Orch never reads their credential files.
+
+**Local hook server.** Session state reaches Orch over HTTP on `127.0.0.1`, on a random port with a random token
+that changes on every start. Nothing listens on other interfaces.
+
+**What Orch changes on your machine**
+- Claude Code: nothing global. Hooks, status line and extra agents are passed per session with `--settings` /
+  `--agents`; `~/.claude/settings.json` is not touched.
+- Codex: nothing global. Its extra agents are passed per session with `-c agents.*`; their config files live in `%TEMP%\orch`.
+- Antigravity: only accepts agents from files, so Orch writes `~/.gemini/config/agents/orch-claude.md`,
+  `orch-codex.md` (and `orch-peer.md` if messaging is on). They are marked as managed by Orch and removed when
+  the feature is turned off.
+- Data in `%APPDATA%\Orch`: the session list (names, folders, last prompt, title), layout, settings, last known
+  account limits and logs of subagent runs. Pasted images go to `%TEMP%\orch\pastes`.
+
+**Agents calling agents.** Subagents run with these permissions: Codex `workspace-write` (or `read-only`),
+Antigravity in its sandbox (read-only: file-writing tools denied), Claude in `auto` permission mode (read-only:
+no Edit/Write). Requests from the Codex / Antigravity sandbox go through a file in `%TEMP%\orch\spool` and are
+accepted only with the token of a running Orch session. Messaging between sessions is off by default.
+
+**SSH sessions.** Nothing is installed on the server. The remote hooks use `curl` through a reverse tunnel
+(`ssh -R`) to the local hook server. On a shared server, other users can see the session token in the process
+list and files pasted into `/tmp/orch-pastes/` – use SSH sessions on shared machines with that in mind.
+
+Found a security problem? Please open a [private security advisory](https://github.com/martinpolacek/Orch/security/advisories/new)
+instead of a public issue.
 
 ## Development
 ```

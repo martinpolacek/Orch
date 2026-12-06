@@ -11,7 +11,7 @@ const logoUrl = 'data:image/svg+xml;base64,' + Buffer.from(logo).toString('base6
 
 async function shot(html, width, height, file) {
   const win = new BrowserWindow({ width, height, show: false, frame: false, useContentSize: true, transparent: true, backgroundColor: '#00000000', webPreferences: { offscreen: true } });
-  const tmp = path.join(require('os').tmpdir(), 'orch-art-' + file + '.html');   // soubor: data: URL u druhého okna selhává
+  const tmp = path.join(require('os').tmpdir(), 'orch-art-' + file + '.html');   // a file: a data: URL fails for the second window
   fs.writeFileSync(tmp, html);
   await win.loadFile(tmp);
   await new Promise((r) => setTimeout(r, 600));
@@ -48,7 +48,7 @@ const bannerHtml = `<html><head><style>
 </div></body></html>`;
 
 app.disableHardwareAcceleration();
-app.on('window-all-closed', () => { });   // zavření prvního okna nesmí ukončit aplikaci
+app.on('window-all-closed', () => { });   // closing the first window must not quit the app
 app.whenReady().then(async () => {
   try {
   await shot(iconHtml(1024), 1024, 1024, 'icon-1024.png');

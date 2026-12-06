@@ -1,7 +1,7 @@
-// Vytvoří out/Orch/Orch.exe: Electron s názvem a ikonou Orch, který spustí tuto aplikaci i BEZ argumentů.
-// Důvod: Electron si při první notifikaci sám (pře)píše zástupce ve Start menu podle názvu .exe a zahodí z něj
-// argumenty i ikonu. S electron.exe tak vznikal "Electron.lnk" a lišta ukazovala ikonu Electronu.
-// Ostatní soubory Electronu jsou hardlinky (žádné místo navíc); node_modules/electron se nemění.
+// Creates out/Orch/Orch.exe: Electron with the Orch name and icon, which starts this app even WITHOUT arguments.
+// Reason: on the first notification Electron (re)writes the Start menu shortcut based on the .exe name and drops
+// its arguments and icon. With electron.exe this produced "Electron.lnk" and the taskbar showed the Electron icon.
+// The other Electron files are hardlinks (no extra space); node_modules/electron is not modified.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

@@ -1,13 +1,13 @@
-// Automatický smoke test (ORCH_SMOKE=<výstupní složka>): shell session, Ctrl+V obrázku, Claude session + hooky.
+// Automatic smoke test (ORCH_SMOKE=<output folder>): shell session, Ctrl+V of an image, Claude session + hooks.
 const { app, clipboard, ClipboardItem } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const ROOT = require('path').resolve(__dirname, '..');                // složka projektu (pracovní složka testovacích session)
-const ROOTJ = JSON.stringify(ROOT);                                          // řetězcový literál pro kód posílaný do okna
-const PROJ = ROOT.replace(/[:\\/]/g, '-');                                  // název složky v ~/.claude/projects
+const ROOT = require('path').resolve(__dirname, '..');                // project folder (working folder of the test sessions)
+const ROOTJ = JSON.stringify(ROOT);                                          // string literal for code sent to the window
+const PROJ = ROOT.replace(/[:\\/]/g, '-');                                  // folder name in ~/.claude/projects
 module.exports = async function smoke(win, { sessions, ptys, out, token, port, sshCommand }) {
   const res = {};
   fs.mkdirSync(out, { recursive: true });
@@ -23,7 +23,11 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
     if (win.webContents.isLoading()) await new Promise((r) => win.webContents.once('did-finish-load', r));
     console.log('[smoke] loaded');
     await sleep(800);
-    if (process.env.ORCH_SMOKE_LANG) {      // jazyk: výchozí angličtina, přepnutí na češtinu a zpět (bez spouštění agentů)
+    if (process.env.ORCH_SMOKE_DEMO) {      // README screenshots with demo data (src/demo.js)
+      res.demo = await require('./demo')(win, { sessions, ptys, out });
+      throw new Error('demo done');
+    }
+    if (process.env.ORCH_SMOKE_LANG) {      // language: English by default, switch to Czech and back (without starting agents)
       const R = res.lang = {};
       win.setSize(1300, 800); win.showInactive(); await sleep(800);
       const texts = () => js(`({ side: document.querySelector('#sidebar').innerText.slice(0, 400), empty: document.querySelector('#empty h1').textContent, newTitle: document.querySelector('#btn-new').title, settings: document.querySelector('#settings').innerText.slice(0, 900), modal: document.querySelector('#modal').innerText.slice(0, 300), filter: document.querySelector('#f-filter').placeholder })`);
@@ -57,7 +61,7 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
     res.cmd = { diakritika: /^příliš žluťoučký/m.test(shBuf), slozka: shBuf.split(/\r?\n/).some((l) => l.trim() === ROOT), verze: (shBuf.match(/Microsoft Windows \[[^\]]+\]/) || [null])[0] };
     res.shellOutputOk = (await bufferOf(shellId)).includes('ORCH_OK_42');
 
-    console.log('[smoke] 2)'); // 2) paste událost: obrázek => cesta k PNG, text => text
+    console.log('[smoke] 2)'); // 2) paste event: image => path to PNG, text => text
     const paste = (kind) => js(`(() => {
       const ta = terms.get(${JSON.stringify(shellId)}).el.querySelector('textarea');
       const dt = new DataTransfer();
@@ -73,12 +77,12 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
     const m = buf.match(/([^\s>]*paste-[\w-]+\.png)/);
     res.imagePastePath = m ? m[1] : null;
     res.imagePasteFileExists = !!(m && fs.existsSync(m[1].replace(/"/g, '')));
-    ptys.get(shellId).write('\x03'); await sleep(500);  // zahodit řádek
+    ptys.get(shellId).write('\x03'); await sleep(500);  // discard the line
     await paste('text'); await sleep(300);
     ptys.get(shellId).write('\r'); await sleep(1200);
     res.textPasteOk = (await bufferOf(shellId)).split('\n').some((l) => l.trim() === 'PASTE_TEXT_OK');
 
-    console.log('[smoke] 3)'); // 3) Claude session – čekáme na SessionStart hook (nastaví transcriptPath)
+    console.log('[smoke] 3)'); // 3) Claude session – wait for the SessionStart hook (sets transcriptPath)
     const cId = await js(`orch.create({ cwd: ${ROOTJ}, kind: 'claude', name: 'test-claude' }).then(s => { sessions.set(s.id, s); activate(s.id); return s.id; })`);
     const t0 = Date.now();
     while (Date.now() - t0 < 30000 && !sessions.get(cId).transcriptPath) await sleep(300);
@@ -90,8 +94,8 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
     res.claudeScreen = (await bufferOf(cId)).split('\n').filter((l) => l.trim()).slice(0, 25).join('\n');
     res.sidebarText = await js(`document.querySelector('#list').innerText`);
     res.claudeStats = sessions.get(cId).stats || null;
-    // přepnutí modelu přes menu v horním panelu
-    // POZOR: /model v Claude Code přepíše výchozí model v ~/.claude/settings.json => jen na vyžádání
+    // switch the model via the menu in the top bar
+    // WARNING: /model in Claude Code overwrites the default model in ~/.claude/settings.json => only on request
     if (process.env.ORCH_SMOKE_MODEL) await js(`switchModel(sessions.get(${JSON.stringify(cId)}), 'claude-sonnet-5-5')`);
     const t1 = Date.now();
     while (process.env.ORCH_SMOKE_MODEL && Date.now() - t1 < 15000 && !/sonnet/i.test(sessions.get(cId).stats?.model || '')) await sleep(300);
@@ -128,7 +132,7 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
       res.sidebarText = await js(`document.querySelector('#list').innerText`);
       res.topbar = await js(`document.querySelector('#topbar').innerText`);
     }
-    // náhled markdownu a vzorců nad umělým přepisem (skutečné konverzace se nečtou)
+    // markdown and formula preview over a synthetic transcript (real conversations are not read)
     const tf = path.join(app.getPath('userData'), 'preview-test.jsonl');
     const B = String.fromCharCode(92);
     const mdText = ['## Kvadratická rovnice', 'Pro $ax^2+bx+c=0$ platí **vzorec**:', '', '$$', 'x_{1,2} = ' + B + 'frac{-b ' + B + 'pm ' + B + 'sqrt{b^2-4ac}}{2a}', '$$', '',
@@ -149,7 +153,7 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
     await sleep(2500);
     res.previewLive = await js(`document.querySelector('#pv-body').textContent.includes('ZIVA_AKTUALIZACE')`);
     await js(`document.querySelector('#pv-body').scrollTop = 0`);
-    if (process.env.ORCH_SMOKE_SSHREAD) {   // čtení přepisu přes SSH (jen pro čtení)
+    if (process.env.ORCH_SMOKE_SSHREAD) {   // reading a transcript over SSH (read-only)
       sessions.set('sshread', { id: 'sshread', kind: 'ssh', host: process.env.ORCH_SMOKE_SSHREAD, transcriptPath: '/nonexistent/orch test.jsonl' });
       res.sshReadMissing = await js(`orch.transcript('sshread', 0)`);
       sessions.delete('sshread');
@@ -158,7 +162,7 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
     win.setSize(1300, 800);
     win.showInactive();
     await sleep(1200);
-    // synchronní posun: skutečný Claude obnoví umělou konverzaci (--resume nevolá API)
+    // synchronized scrolling: real Claude resumes a synthetic conversation (--resume does not call the API)
     if (process.env.ORCH_SMOKE_SYNC) {
       const os = require('os'), crypto = require('crypto');
       const sid = crypto.randomUUID(), cwd = ROOT;
@@ -190,14 +194,14 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
           else await js(`(() => { const el = terms.get('synctest').el.querySelector('.xterm-screen'), q = el.getBoundingClientRect(); for (let i = 0; i < ${Math.abs(d)} / 4; i++) el.dispatchEvent(new WheelEvent('wheel', { deltaY: ${d < 0 ? -120 : 120}, bubbles: true, cancelable: true, clientX: q.left + 50, clientY: q.top + 100 })); })()`);
           await sleep(1200); R.steps.push(await measure());
         }
-        // ruční posun náhledu se nesmí vrátit, dokud se terminál nepohne
+        // a manual preview scroll must not snap back until the terminal moves
         await js(`document.querySelector('#pv-body').scrollTop = 0`); await sleep(1500);
         R.rucniPosunZustal = await js(`document.querySelector('#pv-body').scrollTop === 0`);
         res.sync = R;
       } catch (e) { res.sync = { error: String(e) }; }
       finally { const p = ptys.get('synctest'); if (p) p.kill(); await sleep(1500); fs.rmSync(jf, { force: true }); res.syncCleaned = !fs.existsSync(jf); }
     }
-    // skuteční agenti (haiku): dva na pozadí
+    // real agents (haiku): two in the background
     if (process.env.ORCH_SMOKE_AGENTS) {
       const log = res.agentLog = []; const t3 = Date.now(); let lastSig = '';
       const snap = () => { const s = sessions.get(cId); const a = [...(s.agents?.values() || [])].map(x => `${x.type}/${x.desc}/${x.tool}`); const sig = s.status + JSON.stringify(a); if (sig !== lastSig) { lastSig = sig; log.push(`${((Date.now() - t3) / 1000).toFixed(0)}s ${s.status} [${a.join(' ; ')}]`); } return a.length; };
@@ -237,7 +241,7 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
       }
       await js(`(() => { if (!preview.isOpen()) preview.toggle(); })()`);
     }
-    // cizí agent (codex | antigravity) jako subagent: Claude (haiku) ho spustí přes ext-agent.js; povolení Bash se potvrdí jen pro read-only volání ext-agent.js
+    // foreign agent (codex | antigravity) as a subagent: Claude (haiku) launches it via ext-agent.js; the Bash permission is approved only for a read-only ext-agent.js call
     if (process.env.ORCH_SMOKE_CODEX) {
       const AG = process.env.ORCH_SMOKE_CODEX === 'antigravity' ? 'antigravity' : 'codex';
       const log = res.codexLog = []; const t3 = Date.now(); let lastSig = '';
@@ -274,7 +278,7 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
       fs.writeFileSync(path.join(out, 'codex-done.png'), (await win.webContents.capturePage()).toPNG());
       res.codexScreenEnd = (await screen()).split('\n').filter(x => x.trim()).slice(-14).join('\n');
     }
-    // nastavení: stav CLI, volba hlavního agenta
+    // settings: CLI status, choice of the main agent
     if (process.env.ORCH_SMOKE_SETTINGS) {
       win.showInactive(); await js(`openSettings(true)`);
       for (let i = 0; i < 90 && !(await js(`!!stStatus`)); i++) await sleep(500);
@@ -288,7 +292,7 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
       await js(`closeModal()`); await js(`orch.setConfig({ main: 'claude', sub: { claude: true, codex: true, agy: true } })`);
       await js(`document.querySelector('#settings').hidden = true`);
     }
-    // Codex / Antigravity jako hlavní agent: stav, přepis, Náhled, subagent Claude přes most (relay)
+    // Codex / Antigravity as the main agent: status, transcript, Preview, Claude subagent via the bridge (relay)
     if (process.env.ORCH_SMOKE_MAINS) {
       const kind = process.env.ORCH_SMOKE_MAINS;
       const R = res.mains = { kind, log: [] }; const t0 = Date.now(); let last = '';
@@ -298,7 +302,7 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
       const waitFor = async (fn, ms) => { const e = Date.now() + ms; while (Date.now() < e) { const s = snap(); if (fn(s)) return true; await sleep(400); } return false; };
       await sleep(kind === 'agy' ? 9000 : 8000); snap();
       if (kind === 'agy') { ptys.get(mId).write('\x1b'); await sleep(800); }
-      const say = async (t) => { await js(`orch.write(${JSON.stringify(mId)}, ${JSON.stringify(t)})`); await sleep(1500); await js(`orch.write(${JSON.stringify(mId)}, String.fromCharCode(13))`); };   // přes IPC jako klávesnice
+      const say = async (t) => { await js(`orch.write(${JSON.stringify(mId)}, ${JSON.stringify(t)})`); await sleep(1500); await js(`orch.write(${JSON.stringify(mId)}, String.fromCharCode(13))`); };   // via IPC like the keyboard
       await say('Reply with just: OK');
       R.firstRun = await waitFor((s) => s.status === 'running', 20000);
       R.firstDone = await waitFor((s) => s.status === 'done', 120000);
@@ -326,7 +330,7 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
       R.screenEnd = (await screen()).split('\n').filter(x => x.trim()).slice(-16).join('\n');
       ptys.get(mId)?.kill();
     }
-    // zprávy mezi session ve stejné složce: alfa zavolá betu (obě Claude, haiku)
+    // messages between sessions in the same folder: alfa calls beta (both Claude, haiku)
     if (process.env.ORCH_SMOKE_PEERS) {
       const R = res.peers = { log: [] }; const t0 = Date.now(); let last = '';
       await js(`orch.setConfig({ main: 'claude', sub: { claude: true, codex: true, agy: true }, peers: true })`);
@@ -351,7 +355,7 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
       for (const id of [aId, bId]) ptys.get(id)?.kill();
       await js(`orch.setConfig({ main: 'claude', sub: { claude: true, codex: true, agy: true }, peers: false })`);
     }
-    // zprávy přes HTTP (cesta SSH session: curl přes tunel) – voláno přímo, cíl je lokální Claude (haiku)
+    // messages over HTTP (the SSH session path: curl through the tunnel) – called directly, the target is a local Claude (haiku)
     if (process.env.ORCH_SMOKE_PEERHTTP) {
       const R = res.peerHttp = {};
       await js(`orch.setConfig({ main: 'claude', sub: { claude: true, codex: true, agy: true }, peers: true })`);
@@ -366,7 +370,7 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
       R.ask = await (await fetch(`http://127.0.0.1:${port()}/peer/ask`, { method: 'POST', headers: h, body: 'to: ' + sessions.get(bId).name + '\nKolik je 6 krát 7? Odpověz jen číslem.' })).text();
       R.ms = Date.now() - t0;
       R.unknown = await (await fetch(`http://127.0.0.1:${port()}/peer/ask`, { method: 'POST', headers: h, body: 'to: neexistuje\nahoj' })).text();
-      if (process.env.ORCH_SMOKE_PEERCANCEL) {   // zastavení: přerušené spojení => cílová session se přeruší, ve frontě se nedoručí
+      if (process.env.ORCH_SMOKE_PEERCANCEL) {   // stop: aborted connection => the target session is interrupted, a queued one is not delivered
         const C = R.cancel = { log: [] }; const tc = Date.now();
         const st = () => { const b = sessions.get(bId); return `${((Date.now() - tc) / 1000).toFixed(0)}s B:${b.status}`; };
         const ac = new AbortController();
@@ -377,7 +381,7 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
         for (let i = 0; i < 40 && sessions.get(bId).status !== 'running'; i++) await sleep(500);
         for (let i = 0; i < 40 && !(sessions.get(bId).status === 'running' && Date.now() - tc > 8000); i++) await sleep(500);
         C.log.push('před zrušením ' + st());
-        ac2.abort(); await sleep(500); ac.abort();          // druhá (ve frontě) i první (běží)
+        ac2.abort(); await sleep(500); ac.abort();          // the second (queued) and the first (running)
         for (let i = 0; i < 30 && sessions.get(bId).status === 'running'; i++) await sleep(500);
         C.stoppedWithinS = ((Date.now() - tc) / 1000).toFixed(0);
         C.log.push('po zrušení ' + st());
@@ -387,7 +391,7 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
         C.screenB = await js(`(() => { const t = terms.get(${JSON.stringify(bId)}).term, b = t.buffer.active, o = []; for (let i = b.baseY; i < b.baseY + t.rows; i++) o.push(b.getLine(i)?.translateToString(true) || ''); return o.filter(x => x.trim()).slice(-10).join(String.fromCharCode(10)); })()`);
         C.secondDelivered = C.screenB.includes('SECOND');
       }
-      // příkaz pro SSH session: agent "peer" je v argumentech vzdáleného claude
+      // command for an SSH session: the "peer" agent is in the remote claude's arguments
       const fake = { id: 'sshX', kind: 'ssh', host: 'lynx', cwd: '~/x', name: 'x' };
       const cmd = sshCommand(fake, true);
       const remote = cmd.args[cmd.args.length - 1];
@@ -396,7 +400,7 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
       for (const id of [aId, bId]) ptys.get(id)?.kill();
       await js(`orch.setConfig({ main: 'claude', sub: { claude: true, codex: true, agy: true }, peers: false })`);
     }
-    // jak v Claude smazat rozepsané pole (po přerušení se tam vrátí zpráva)
+    // how to clear the half-typed input in Claude (after an interrupt the message comes back there)
     if (process.env.ORCH_SMOKE_CLEAR) {
       const R = res.clear = {};
       const id = await js(`orch.create({ cwd: ${ROOTJ}, kind: 'claude', name: 'clear-test' }).then(s => { sessions.set(s.id, s); activate(s.id); return s.id; })`);
@@ -409,15 +413,15 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
         await paste(); R[name + '_before'] = await scr();
         for (const k of keys) { w(k); await sleep(400); }
         await sleep(1200); R[name + '_after'] = await scr();
-        w('\x1b'); await sleep(800);                                  // případné menu zavřít
+        w('\x1b'); await sleep(800);                                  // close a menu if any
         R[name + '_closed'] = await scr();
-        for (let i = 0; i < 6; i++) { w('\x15'); await sleep(150); }  // úklid před dalším pokusem
+        for (let i = 0; i < 6; i++) { w('\x15'); await sleep(150); }  // clean up before the next attempt
         await sleep(600);
       }
       R.alive = !!ptys.get(id);
       ptys.get(id)?.kill();
     }
-    // složky a přetahování: skutečné události myši přes ladicí rozhraní
+    // folders and drag-and-drop: real mouse events via the debugger interface
     if (process.env.ORCH_SMOKE_FOLDERS) {
       const R = res.folders = {};
       win.showInactive(); await sleep(500);
@@ -438,7 +442,7 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
         await mouse('mousePressed', a); await mouse('mouseMoved', { x: a.x + 4, y: a.y + 4 }); await mouse('mouseMoved', { x: a.x + 12, y: a.y + 12 });
         for (let i = 0; i < 20 && !dragData; i++) await sleep(50);
         if (!dragData) { await mouse('mouseReleased', a); return 'drag nezačal'; }
-        await js(`renderList()`);   // překreslení během tažení nesmí nic rozbít
+        await js(`renderList()`);   // a re-render during the drag must not break anything
         for (const t of ['dragEnter', 'dragOver', 'dragOver', 'drop']) await cmd('Input.dispatchDragEvent', { type: t, x: b0.x, y: b0.y, data: dragData });
         await mouse('mouseReleased', b0); await sleep(250); return dump();
       };
@@ -477,7 +481,7 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
       R.zaseknuto = await js(`sidebar.dragging()`);
       dbg.detach();
     }
-    // automatická obnova při přepnutí
+    // automatic resume on switching
     if (process.env.ORCH_SMOKE_AUTOSTART) {
       const R = res.auto = {};
       for (const id of ['au1', 'au2', 'au3']) {
@@ -486,12 +490,12 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
       }
       const run = () => ['au1', 'au2', 'au3'].filter((x) => ptys.has(x)).join(',') || '-';
       await js(`(() => { activate('au1'); activate('au2'); activate('au3'); })()`); await sleep(1200);
-      R.rychlePrepnuti = run();                                   // čekáno: au3
-      ptys.get('au3').kill(); await sleep(1500); R.poUkonceni = run();   // čekáno: -
-      await js(`activate('au3')`); await sleep(1000); R.klikNaAktivni = run();   // čekáno: -
-      await js(`activate('au1')`); await sleep(1000); R.prepnuti = run();        // čekáno: au1
-      await js(`orch.remove('au1')`); await sleep(1500); R.poOdebrani = run();   // čekáno: -
-      // skutečný Claude: obnoví konverzaci pouhým přepnutím (--resume nevolá API)
+      R.rychlePrepnuti = run();                                   // expected: au3
+      ptys.get('au3').kill(); await sleep(1500); R.poUkonceni = run();   // expected: -
+      await js(`activate('au3')`); await sleep(1000); R.klikNaAktivni = run();   // expected: -
+      await js(`activate('au1')`); await sleep(1000); R.prepnuti = run();        // expected: au1
+      await js(`orch.remove('au1')`); await sleep(1500); R.poOdebrani = run();   // expected: -
+      // real Claude: resumes the conversation just by switching (--resume does not call the API)
       const os = require('os'), crypto = require('crypto'), sid = crypto.randomUUID(), cwd = ROOT;
       const jf = path.join(os.homedir(), '.claude', 'projects', PROJ, sid + '.jsonl');
       const u = crypto.randomUUID(), base = { isSidechain: false, userType: 'external', cwd, sessionId: sid, version: '2.1.330', gitBranch: 'master', timestamp: new Date().toISOString() };
@@ -504,7 +508,7 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
         R.claudeObnoven = (await bufferOf('auC')).includes('OBNOVENA_ODPOVED'); R.claudeId = sessions.get('auC').sessionId === sid;
       } finally { const p = ptys.get('auC'); if (p) p.kill(); await sleep(1500); fs.rmSync(jf, { force: true }); R.uklizeno = !fs.existsSync(jf); }
     }
-    // obyčejný terminál přes SSH (na serveru jen pwd a echo)
+    // plain terminal over SSH (only pwd and echo on the server)
     if (process.env.ORCH_SMOKE_SSHSHELL) {
       const host = process.env.ORCH_SMOKE_SSHSHELL, R = res.sshshell = {};
       await js(`(async () => { await openModal(); const r = document.querySelector('input[name=kind][value=sshshell]'); r.checked = true; document.querySelector('#f-host').value = '${host}'; await onKindChange(); })()`);
@@ -521,7 +525,7 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
       await sleep(5000); ptys.get(bad)?.write('echo "H:$([ "$(pwd)" = "$HOME" ] && echo ano)"\r'); await sleep(2000);
       R.spatnaSlozkaDomu = /^H:ano/m.test(await bufferOf(bad)); ptys.get(bad)?.kill();
     }
-    // klik na model: místní i SSH session, v klidu i při častém překreslování (falešné PTY, nic se nespouští)
+    // click on the model: local and SSH session, idle and during frequent re-renders (fake PTY, nothing is started)
     if (process.env.ORCH_SMOKE_CLICK) {
       const R = res.click = {};
       win.showInactive(); await sleep(400);
@@ -553,7 +557,7 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
       R.poslanoSSH = sent.ckS; R.vRoli = await js(`!!document.querySelector('#model-menu')`);
       dbg.detach(); ptys.delete('ckL'); ptys.delete('ckS'); sessions.delete('ckL'); sessions.delete('ckS');
     }
-    if (process.env.ORCH_SMOKE_SCROLL) {     // scrollbar, označování a kopírování (systémová schránka se nemění: zápis je v testu zachycen)
+    if (process.env.ORCH_SMOKE_SCROLL) {     // scrollbar, selection and copying (the system clipboard is not changed: writes are intercepted in the test)
       const R = res.scroll = {}; win.setSize(1300, 800); win.showInactive();
       await js(`(() => { if (preview.isOpen()) preview.toggle(); closeModelMenu(); activate('${cId}'); })()`); await sleep(600);
       R.claude = await js(`(() => { const t = terms.get('${cId}').term; return { buffer: t.buffer.active.type, mys: t.modes.mouseTrackingMode }; })()`);
@@ -583,7 +587,7 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
       R.osc52zPozadi = await js(`window.__copied.splice(0)`);
       clearInterval(storm); dbg.detach();
     }
-    if (process.env.ORCH_SMOKE_BADGE) {      // štítek SSH >_ se nesmí zalomit ani v nejužším sidebaru
+    if (process.env.ORCH_SMOKE_BADGE) {      // the SSH >_ badge must not wrap even in the narrowest sidebar
       win.showInactive(); const R = res.badge = [];
       for (const [id, name] of [['bdA', 'lynx:tmp'], ['bdB', 'velmi dlouhý název vzdáleného terminálu']]) {
         sessions.set(id, { id, name, cwd: '~', host: 'x', kind: 'sshshell', createdAt: Date.now() - 300000, status: 'running', running: true });
@@ -596,7 +600,7 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
       }
       await js(`document.documentElement.style.removeProperty('--sidebar-w')`); sessions.delete('bdA'); sessions.delete('bdB');
     }
-    if (process.env.ORCH_SMOKE_RECENT) {     // nedávné složky: lokální a vzdálené se nesmí míchat
+    if (process.env.ORCH_SMOKE_RECENT) {     // recent folders: local and remote must not mix
       const R = res.recent = {};
       const add = async (id, o) => { sessions.set(id, { id, name: id, createdAt: Date.now(), status: 'stopped', running: false, ...o }); await js(`orch.list().then(l => { const s = l.find(x => x.id === '${id}'); sessions.set(s.id, s); renderList(); })`); };
       await add('rcA', { kind: 'ssh', host: 'serverA', cwd: '~/projektA' }); await add('rcB', { kind: 'sshshell', host: 'serverB', cwd: '/srv/projektB' }); await add('rcL', { kind: 'claude', cwd: 'C:\\Projekty\\demo' });

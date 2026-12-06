@@ -1,4 +1,4 @@
-// Claude Code hook -> pošle událost do běžícího orch (jen v session spuštěných z orch).
+// Claude Code hook -> sends the event to the running orch (only in sessions started from orch).
 const tab = process.env.ORCH_TAB_ID;
 const port = process.env.ORCH_PORT;
 const token = process.env.ORCH_TOKEN;
@@ -10,7 +10,7 @@ process.stdin.on('end', async () => {
   let payload = {};
   try { payload = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { }
   const event = process.argv[2] || payload.hook_event_name || '';
-  // PostToolUse nese celý výstup nástroje – ten orch nepotřebuje
+  // PostToolUse carries the full tool output – orch does not need it
   if (event === 'PostToolUse') payload = { session_id: payload.session_id, agent_id: payload.agent_id, tool_name: payload.tool_name };
   if (event === 'PreToolUse') {
     const { description, subagent_type } = payload.tool_input || {};
@@ -28,6 +28,6 @@ process.stdin.on('end', async () => {
       body: JSON.stringify({ event, payload }),
       signal: AbortSignal.timeout(2000),
     });
-  } catch { /* orch neběží – nevadí */ }
+  } catch { /* orch not running – that's fine */ }
   process.exit(0);
 });

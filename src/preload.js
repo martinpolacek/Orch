@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('orch', {
-  // v testu vypnuto: spustil by skutečné konverzace z kopie seznamu
+  // disabled in tests: it would start real conversations from the copied list
   autoStart: !process.env.ORCH_SMOKE || !!process.env.ORCH_SMOKE_AUTOSTART,
   list: () => ipcRenderer.invoke('sessions:list'),
   create: (opts) => ipcRenderer.invoke('session:create', opts),

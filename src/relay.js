@@ -1,13 +1,13 @@
-// Most ze sandboxu (Codex, Antigravity) do Orch: zadání se zapíše do spool složky v TEMP a cizího agenta
-// spustí Orch mimo sandbox (sandbox Antigravity nepouští síť ani čtení mimo pracovní složku).
-// Orch tento soubor kopíruje do %TEMP%\orch\relay.js (tam ho sandbox smí číst).
+// Bridge from the sandbox (Codex, Antigravity) to Orch: the task is written to a spool folder in TEMP and Orch
+// runs the foreign agent outside the sandbox (the Antigravity sandbox allows no network or reads outside the working folder).
+// Orch copies this file to %TEMP%\orch\relay.js (the sandbox may read it there).
 //   $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 //   @'
-//   …zadání…
-//   '@ | node relay.js --engine claude|codex|agy --desc "popis" [--sandbox read-only] [--resume <vlákno>]
-//   node relay.js --wait <požadavek>
-// Zpráva jiné session ve stejné složce (odpověď se vrátí): … | node relay.js --peer "<název session>"
-//   node relay.js --peers                 … seznam session ve stejné složce
+//   …task…
+//   '@ | node relay.js --engine claude|codex|agy --desc "description" [--sandbox read-only] [--resume <thread>]
+//   node relay.js --wait <request>
+// Message to another session in the same folder (the reply is returned): … | node relay.js --peer "<session name>"
+//   node relay.js --peers                 … list of sessions in the same folder
 const fs = require('fs');
 const os = require('os');
 const path = require('path');

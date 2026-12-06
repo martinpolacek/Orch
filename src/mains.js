@@ -1,6 +1,6 @@
-// Codex a Antigravity jako hlavní agent session (vedle Clauda), nastavení Orch, stav CLI a most pro subagenty.
-// Stav session se čte z terminálu (Codex: OSC 7501 working/idle, obě: OSC 9 notifikace), přepisy z disku:
-//   Codex       ~/.codex/sessions/RRRR/MM/DD/rollout-…-<id>.jsonl
+// Codex and Antigravity as the main agent of a session (besides Claude), Orch settings, CLI status and the bridge for subagents.
+// Session status is read from the terminal (Codex: OSC 7501 working/idle, both: OSC 9 notifications), transcripts from disk:
+//   Codex       ~/.codex/sessions/YYYY/MM/DD/rollout-…-<id>.jsonl
 //   Antigravity ~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl
 const fs = require('fs');
 const os = require('os');
@@ -20,10 +20,10 @@ module.exports = function mains(ctx) {
   const isOrchFile = (txt) => txt.includes(ORCH_MARK) || txt.includes('# spravuje Orch');   // older Czech marker
   const LABEL = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
   const EXE = { claude: CLAUDE, codex: CODEX, agy: AGY };
-  const AGENT_TYPE = { claude: 'claude', codex: 'codex', agy: 'antigravity' };   // jméno subagenta v hlavním CLI
+  const AGENT_TYPE = { claude: 'claude', codex: 'codex', agy: 'antigravity' };   // subagent name in the main CLI
 
-  // ---------------------------------------------------------------- nastavení
-  let config = { main: 'claude', sub: { claude: true, codex: true, agy: true }, peers: false, lang: 'en' };   // zprávy mezi session: jen po zapnutí
+  // ---------------------------------------------------------------- settings
+  let config = { main: 'claude', sub: { claude: true, codex: true, agy: true }, peers: false, lang: 'en' };   // messages between sessions: only when enabled
   try { const c = JSON.parse(fs.readFileSync(CONFIG, 'utf8')); config = { main: LABEL[c.main] ? c.main : 'claude', sub: { ...config.sub, ...(c.sub || {}) }, peers: c.peers === true, lang: c.lang === 'cs' ? 'cs' : 'en' }; } catch { }
   function setConfig(c) {
     config = { main: LABEL[c?.main] ? c.main : config.main, sub: { claude: !!c?.sub?.claude, codex: !!c?.sub?.codex, agy: !!c?.sub?.agy }, peers: c?.peers === true, lang: c?.lang === 'cs' ? 'cs' : 'en' };
@@ -32,10 +32,10 @@ module.exports = function mains(ctx) {
     fs.writeFileSync(CONFIG, JSON.stringify(config, null, 1), 'utf8');
     return config;
   }
-  // subagenti pro hlavní CLI: zapnutí v nastavení, nainstalovaní, ne on sám
+  // subagents for the main CLI: enabled in settings, installed, not the main CLI itself
   const subsFor = (main) => ['claude', 'codex', 'agy'].filter((e) => e !== main && config.sub[e] && EXE[e] && fs.existsSync(EXE[e]));
 
-  // ---------------------------------------------------------------- stav CLI (nainstalováno / přihlášeno)
+  // ---------------------------------------------------------------- CLI status (installed / logged in)
   const run = (file, args, opts = {}) => new Promise((resolve) => {
     if (!file) return resolve({ ok: false, out: '' });
     execFile(file, args, { windowsHide: true, timeout: 30000, maxBuffer: 2e6, ...opts }, (err, out, errOut) =>
@@ -70,7 +70,7 @@ module.exports = function mains(ctx) {
   }
   if (AGY && !SMOKE) { setTimeout(() => cliStatus(true), 8000); setInterval(() => { if ([...sessions.values()].some((s) => s.kind === 'agy' && s.running)) cliStatus(true); }, 10 * 60000); }
 
-  // ---------------------------------------------------------------- popis mostu (pro Codex i Antigravity stejný)
+  // ---------------------------------------------------------------- bridge description (same for Codex and Antigravity)
   const bridgeDescription = (e) => `${{ claude: 'Anthropic Claude Code', codex: 'OpenAI Codex (GPT)', agy: 'Google Antigravity (Gemini)' }[e]} coding agent, `
     + `run by Orch outside this sandbox. Use it when the user asks for ${LABEL[e]} or a ${LABEL[e]} subagent. It does not see this conversation: `
     + 'give it a complete, self-contained task and say whether it may edit files (default) or must stay read-only. '
@@ -85,7 +85,7 @@ Append --sandbox read-only when the task says read-only, no edits, review, analy
 2. If the output contains AGENT_STILL_RUNNING, run the --wait command it prints and repeat until ${LABEL[e]} finishes. Never give up while it is running.
 3. Return ${LABEL[e]}'s final output verbatim, including the thread id line. Do not summarize or add commentary.`;
 
-  // agent "peer": zpráva jiné session ve stejné složce (Orch ji doručí a vrátí odpověď)
+  // "peer" agent: message to another session in the same folder (Orch delivers it and returns the reply)
   const peerDescription = 'Talks to another agent session (chat) open in Orch in the same folder. Use it when the user asks you to call, ask, '
     + 'message or consult another agent or conversation by its name (e.g. "zavolej agenta XY", "zeptej se XY"). Give it the exact session name and the full message; '
     + 'it delivers the message into that chat and returns that agent\'s reply. To find out which sessions exist, ask it to list them. '
@@ -103,7 +103,7 @@ If the session name is unclear, list the sessions first and pick the one the req
 If the output contains AGENT_STILL_RUNNING, run the --wait command it prints and repeat until the reply arrives. Never give up while it is running.
 Return the reply verbatim, including the last line naming the session. Do not summarize.`;
   }
-  // názvy session ve složce přímo v popisu agenta => hlavní agent pozná, že "zavolej 852" znamená jinou session
+  // session names in the folder directly in the agent description => the main agent knows "zavolej 852" means another session
   function peerNote(s) {
     if (!s || !ctx.peerNames) return '';
     const n = ctx.peerNames(s);
@@ -111,7 +111,7 @@ Return the reply verbatim, including the last line naming the session. Do not su
   }
   const peerAgent = (shell, s) => ({ description: peerDescription + peerNote(s), tools: ['Bash'], model: 'haiku', prompt: peerInstructions(shell) });
 
-  // Codex: vlastní agenti jen pro tuto session (-c agents.<jméno>.*), konfigurace v TEMP
+  // Codex: custom agents only for this session (-c agents.<name>.*), config in TEMP
   function codexAgentArgs(s) {
     const dir = path.join(TMP, 'codex-agents');
     const args = [];
@@ -137,21 +137,21 @@ ${peerInstructions('powershell')}
     }
     return args;
   }
-  // Antigravity bere vlastní agenty jen ze souborů => ~/.gemini/config/agents/orch-<jméno>.md (označené, Orch je přepisuje / maže)
+  // Antigravity takes custom agents only from files => ~/.gemini/config/agents/orch-<name>.md (marked, Orch rewrites / deletes them)
   function syncAgyAgents() {
     const want = new Set(subsFor('agy'));
     if (config.peers) want.add('peer');
     for (const e of ['claude', 'codex', 'peer']) {
       const file = path.join(AGY_AGENTS, `orch-${AGENT_TYPE[e] || e}.md`);
       let cur = null; try { cur = fs.readFileSync(file, 'utf8'); } catch { }
-      if (cur !== null && !isOrchFile(cur)) continue;          // cizí soubor stejného jména nepřepisujeme
+      if (cur !== null && !isOrchFile(cur)) continue;          // do not overwrite a foreign file with the same name
       if (!want.has(e)) { if (cur !== null) try { fs.unlinkSync(file); } catch { } continue; }
       const body = `---\nname: ${AGENT_TYPE[e] || e}\ndescription: ${JSON.stringify(e === 'peer' ? peerDescription : bridgeDescription(e))}\ntools: [run_command]\nmainAgent: false\nsubagent: true\nmodel: flash\n${ORCH_MARK}\n---\n# System Prompt\n${e === 'peer' ? peerInstructions('powershell') : bridgeInstructions(e)}\nReport the final output to your caller exactly as you received it.\n`;
       if (cur !== body) { fs.mkdirSync(AGY_AGENTS, { recursive: true }); fs.writeFileSync(file, body, 'utf8'); }
     }
   }
 
-  // ---------------------------------------------------------------- spuštění
+  // ---------------------------------------------------------------- launch
   function command(s, fresh) {
     if (s.kind === 'codex') {
       const opts = ['--no-alt-screen', '-C', s.cwd, '-c', 'tui.notifications=true', '-c', 'tui.notification_method="osc9"',
@@ -172,7 +172,7 @@ ${peerInstructions('powershell')}
     if (s.sessionId && !s.transcriptPath) locate(s);
   }
 
-  // ---------------------------------------------------------------- stav z terminálu
+  // ---------------------------------------------------------------- status from the terminal
   function setStatus(s, status, message = '') {
     const prev = s.status;
     if (prev === status && (s.message || '') === message) return;
@@ -184,20 +184,20 @@ ${peerInstructions('powershell')}
   }
   function onData(s, d) {
     s.lastOut = Date.now();
-    const prevLen = (s.oscTail || '').length;                                     // sekvence může být rozdělená mezi kousky
+    const prevLen = (s.oscTail || '').length;                                     // a sequence may be split across chunks
     const text = (s.oscTail || '') + d;
     s.oscTail = text.slice(-300);
     for (const m of text.matchAll(/\x1b\](\d+);([^\x07\x1b]*)(?:\x07|\x1b\\)/g)) {
-      if (m.index + m[0].length <= prevLen) continue;                           // celá v minulém kousku => už zpracovaná
+      if (m.index + m[0].length <= prevLen) continue;                           // entirely in the previous chunk => already handled
       const [, code, body] = m;
       if (code === '7501' && s.kind === 'codex') {
-        // Codex: working → done (konec tahu); idle = klid (start, přerušení Esc); jiný stav = čeká na uživatele
+        // Codex: working → done (end of turn); idle = quiet (start, Esc interrupt); any other state = waiting for the user
         const st = (body.match(/state=([\w-]+)/) || [])[1];
         if (st === 'working') setStatus(s, 'running');
         else if (st === 'done') setStatus(s, 'done');
         else if (st === 'idle') { if (s.status === 'running' || s.status === 'waiting') setStatus(s, 'idle'); }
         else if (st) setStatus(s, 'waiting', s.lastNote || '');
-      } else if (code === '9' && !/^\d+;/.test(body)) {                        // OSC 9;4;… = průběh (ConEmu), ne notifikace
+      } else if (code === '9' && !/^\d+;/.test(body)) {                        // OSC 9;4;… = progress (ConEmu), not a notification
         if (s.kind === 'codex') { s.lastNote = body.slice(0, 200); if (s.status === 'waiting') setStatus(s, 'waiting', s.lastNote); }
         else if (/ready for input/i.test(body)) setStatus(s, s.status === 'running' || s.status === 'waiting' ? 'done' : s.status);
         else setStatus(s, 'waiting', body.slice(0, 200));
@@ -208,7 +208,7 @@ ${peerInstructions('powershell')}
     if (s.kind === 'agy' && /\r/.test(data)) { s.inputAt = Date.now(); if (s.status !== 'running') setStatus(s, 'running'); }
     else if (s.kind === 'codex' && /\r/.test(data) && s.status === 'waiting') setStatus(s, 'running');
   }
-  // Antigravity při práci pořád překresluje (spinner); ticho po Enteru bez notifikace = nic se nespustilo
+  // Antigravity keeps redrawing while working (spinner); silence after Enter without a notification = nothing started
   setInterval(() => {
     for (const s of sessions.values()) {
       if (s.kind !== 'agy' || !s.running || s.status !== 'running') continue;
@@ -216,7 +216,7 @@ ${peerInstructions('powershell')}
     }
   }, 2000);
 
-  // ---------------------------------------------------------------- přepis: nalezení a čtení
+  // ---------------------------------------------------------------- transcript: locating and reading
   const claimed = (id, self) => [...sessions.values()].some((x) => x !== self && x.sessionId === id);
   async function locateCodex(s) {
     if (s.sessionId) { s.transcriptPath = await ctx.findRollout(s.sessionId); return; }
@@ -238,8 +238,8 @@ ${peerInstructions('powershell')}
     found.sort((a, b) => a.t - b.t);
     if (found[0]) { s.sessionId = found[0].id; s.transcriptPath = found[0].f; emit(s); saveSoon(); }
   }
-  // Antigravity: nová konverzace = nejstarší složka brain/<id>, jejíž přepis začíná vstupem uživatele po spuštění session
-  // (seznam konverzací z CLI není omezený na složku a řadí od nejstarších)
+  // Antigravity: new conversation = oldest brain/<id> folder whose transcript starts with user input after the session started
+  // (the CLI's conversation list is not limited to the folder and is sorted oldest first)
   async function locateAgy(s) {
     if (!s.sessionId) {
       const brain = path.join(AGY_HOME, 'brain');
@@ -274,7 +274,7 @@ ${peerInstructions('powershell')}
     try { await fh.read(buf, 0, len, st.size - len); } finally { await fh.close(); }
     return { text: buf.toString('utf8'), mtime: st.mtimeMs };
   }
-  // statistiky a poslední prompt z přepisu (model, kontext, limity Codexu)
+  // stats and last prompt from the transcript (model, context, Codex limits)
   async function refresh(s) {
     if (!s.transcriptPath || !fs.existsSync(s.transcriptPath)) { await locate(s); if (!s.transcriptPath) return; }
     let text; try { ({ text } = await tail(s.transcriptPath)); } catch { return; }
@@ -314,7 +314,7 @@ ${peerInstructions('powershell')}
     }
   }, 3000);
 
-  // přepis hlavní konverzace pro Náhled (bez nástrojů, jako u Clauda)
+  // main conversation transcript for the Preview (without tools, as with Claude)
   const agyUserText = (c) => { c = String(c); const m = c.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/); return (m ? m[1] : c.replace(/<[^>]+>/g, ' ')).trim(); };
   function parseAgyTranscript(text) {
     const items = [];
@@ -335,7 +335,7 @@ ${peerInstructions('powershell')}
     return { ok: true, mtime, items };
   }
 
-  // ---------------------------------------------------------------- most: požadavky ze sandboxu (relay.js) spouští Orch
+  // ---------------------------------------------------------------- bridge: Orch runs requests from the sandbox (relay.js)
   try { fs.mkdirSync(TMP, { recursive: true }); fs.copyFileSync(path.join(__dirname, 'relay.js'), RELAY); } catch { }
   const busy = new Set();
   setInterval(() => {

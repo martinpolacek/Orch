@@ -1,13 +1,13 @@
 /* global orch, sessions, statusOf, renderList, renameInline, startRename, activeId */
 'use strict';
-// Uspořádání sidebaru: vlastní pořadí session, složky (jedna úroveň) a přetahování myší.
-// layout = pole prvků "idSession" | { group, name, collapsed, items: [idSession] }
+// Sidebar layout: custom session order, folders (one level) and mouse dragging.
+// layout = array of items "idSession" | { group, name, collapsed, items: [idSession] }
 const sidebar = (() => {
   let layout = [];
   let drag = null;             // { type: 'session' | 'group', id }
-  let mark = null;             // zvýrazněný cíl
+  let mark = null;             // highlighted target
 
-  // normalizovaná kopie: každá existující session právě jednou, nové na konec
+  // normalized copy: each existing session exactly once, new ones at the end
   function view() {
     const seen = new Set();
     const take = (id) => sessions.has(id) && !seen.has(id) && !!seen.add(id);
@@ -26,12 +26,12 @@ const sidebar = (() => {
   function visible() {
     return view().flatMap((n) => (typeof n === 'string' ? [n] : n.collapsed ? [] : n.items)).map((id) => sessions.get(id));
   }
-  function reveal(id) {        // aktivovaná session nesmí zůstat schovaná
+  function reveal(id) {        // an activated session must not stay hidden
     const v = view(), g = groupOf(v, id);
     if (g && g.collapsed) { g.collapsed = false; commit(v); }
   }
 
-  // ---------------- vykreslení
+  // ---------------- rendering
   function draw(list, itemEl) {
     for (const n of view()) list.appendChild(typeof n === 'string' ? itemEl(sessions.get(n)) : groupEl(n, itemEl));
   }
@@ -74,7 +74,7 @@ const sidebar = (() => {
     return el;
   }
 
-  // ---------------- složky
+  // ---------------- folders
   function addGroup() {
     const g = { group: 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: I18N.t('New folder'), collapsed: false, items: [] };
     commit([g, ...view()]);
@@ -89,7 +89,7 @@ const sidebar = (() => {
   }
   function removeGroup(gid) { commit(view().flatMap((n) => (n.group === gid ? n.items : [n]))); }
 
-  // ---------------- přetahování
+  // ---------------- dragging
   function makeDraggable(el, what) {
     el.draggable = true;
     el.addEventListener('dragstart', (e) => {
@@ -108,12 +108,12 @@ const sidebar = (() => {
   }
   function clearMark() { if (mark) mark.el.classList.remove('drop-before', 'drop-after', 'drop-into', 'drop-end'); mark = null; }
 
-  // kam by se to pustilo: { el, pos, type, id }
+  // where it would be dropped: { el, pos, type, id }
   function target(e) {
     const list = document.querySelector('#list');
     const frac = (el) => { const r = el.getBoundingClientRect(); return (e.clientY - r.top) / r.height; };
     const grp = e.target.closest('.grp'), item = e.target.closest('.item');
-    if (drag.type === 'group' && grp) {          // složka do složky nejde: vždy před / za
+    if (drag.type === 'group' && grp) {          // no folder inside a folder: always before / after
       if (grp.dataset.gid === drag.id) return null;
       return { el: grp, type: 'group', id: grp.dataset.gid, pos: frac(grp) < 0.5 ? 'before' : 'after' };
     }
@@ -131,7 +131,7 @@ const sidebar = (() => {
 
   function move(t) {
     const v = view();
-    let node;                                    // vyjmout
+    let node;                                    // take out
     if (drag.type === 'group') {
       const i = v.findIndex((n) => n.group === drag.id); if (i < 0) return;
       [node] = v.splice(i, 1);
@@ -141,7 +141,7 @@ const sidebar = (() => {
       const i = arr.indexOf(node); if (i < 0) return;
       arr.splice(i, 1);
     }
-    if (t.type === 'end') v.push(node);          // vložit
+    if (t.type === 'end') v.push(node);          // insert
     else if (t.pos === 'into') v.find((n) => n.group === t.id).items.push(node);
     else {
       const g = t.type === 'session' ? groupOf(v, t.id) : null, arr = g ? g.items : v;
@@ -168,7 +168,7 @@ const sidebar = (() => {
       if (t) move(t); else finish();
     });
     window.addEventListener('dragend', finish);
-    // dvojklik = přejmenovat. Nativní dblclick nepřijde: první klik seznam překreslí a prvek pod myší je jiný.
+    // double click = rename. Native dblclick never fires: the first click redraws the list and the element under the mouse is different.
     let last = { key: '', at: 0 };
     list.addEventListener('click', (e) => {
       if (e.target.closest('button, input, .agent')) return;
@@ -177,8 +177,8 @@ const sidebar = (() => {
       const dbl = key && key === last.key && e.timeStamp - last.at < 400;
       last = { key: dbl ? '' : key, at: e.timeStamp };
       if (!dbl) return;
-      if (item) { e.stopPropagation(); startRename(item.dataset.id); }   // bez aktivace (vzala by focus)
-      else setTimeout(() => renameGroup(grp.dataset.gid), 0);            // druhý klik vrátí sbalení zpět
+      if (item) { e.stopPropagation(); startRename(item.dataset.id); }   // without activation (it would take focus)
+      else setTimeout(() => renameGroup(grp.dataset.gid), 0);            // the second click reverts the collapse
     }, true);
     document.querySelector('#btn-group').addEventListener('click', addGroup);
   }

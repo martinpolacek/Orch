@@ -1,4 +1,4 @@
-// orch – hlavní proces: okno, PTY session, hook server, persistence, schránka, notifikace
+// orch – main process: window, PTY sessions, hook server, persistence, clipboard, notifications
 const { app, BrowserWindow, ipcMain, clipboard, dialog, Notification, Menu, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -10,43 +10,43 @@ const { execFile } = require('child_process');
 const I18N = require('./i18n');                // UI texts (English, Czech optional)
 const tr = I18N.t;
 
-const SMOKE = process.env.ORCH_SMOKE;   // automatický test: oddělená data, skryté okno
+const SMOKE = process.env.ORCH_SMOKE;   // automated test: separate data, hidden window
 if (SMOKE) app.setPath('userData', path.join(os.tmpdir(), 'orch-smoke'));
-// výchozí složka projektů v okně „Nová session“ (C:\Work, když existuje, jinak domovská)
+// default projects folder in the "New session" dialog (C:\Work if it exists, otherwise home)
 const WORK_ROOT = process.env.ORCH_WORK_ROOT || (fs.existsSync('C:\\Work') ? 'C:\\Work' : os.homedir());
-// v nainstalované verzi je kód v app.asar; skripty spouštěné zvenku (node) leží v app.asar.unpacked
+// in the installed build the code is in app.asar; scripts run externally (node) live in app.asar.unpacked
 const unpacked = (p) => p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
 const DATA_DIR = app.getPath('userData');
 const STORE = path.join(DATA_DIR, 'sessions.json');
-const TMP = path.join(os.tmpdir(), SMOKE ? 'orch-smoke-tmp' : 'orch');   // test nesmí přepsat hooks.json běžící aplikace
-// TEMP je na Windows v 8.3 tvaru => bez mezer/diakritiky
+const TMP = path.join(os.tmpdir(), SMOKE ? 'orch-smoke-tmp' : 'orch');   // the test must not overwrite hooks.json of the running app
+// on Windows TEMP is in 8.3 form => no spaces/diacritics
 const PASTES = path.join(TMP, 'pastes');
 const HOOKS_FILE = path.join(TMP, 'hooks.json');
 const HOOK_JS = unpacked(path.join(__dirname, 'hook.js'));
 const TOKEN = crypto.randomBytes(16).toString('hex');
 const HOOK_EVENTS = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Notification', 'Stop', 'SessionEnd', 'SubagentStart', 'SubagentStop'];
-// běžný režim Claude: má historii v terminálu => scrollbar, označování a Náhled fungují (fullscreen si vše řídí sám)
+// regular Claude mode: keeps history in the terminal => scrollbar, selection and Preview work (fullscreen manages everything itself)
 const TUI = (SMOKE && process.env.ORCH_SMOKE_TUI) || 'default';
-const HOOK_MATCHER = { PreToolUse: 'Agent|Task' };   // jen spouštění agentů (kvůli popisu úlohy)
+const HOOK_MATCHER = { PreToolUse: 'Agent|Task' };   // only agent launches (for the task description)
 const hookEntry = (ev, command) => [{ ...(HOOK_MATCHER[ev] ? { matcher: HOOK_MATCHER[ev] } : {}), hooks: [{ type: 'command', command, timeout: 10 }] }];
 
 let win = null;
 let hookPort = 0;
 let activeId = null;
 let lastSize = { cols: 120, rows: 32 };
-let limits = null;            // limity účtu (5h / 7d) – společné pro všechny session
+let limits = null;            // account limits (5h / 7d) – shared by all sessions
 
 /** @type {Map<string, any>} */
-const sessions = new Map();   // id -> session (persistovaná pole + runtime)
+const sessions = new Map();   // id -> session (persisted fields + runtime)
 const ptys = new Map();       // id -> IPty
 
 // ------------------------------------------------------------------ utility
-// (where.exe vrací cesty v OEM kódování => diakritika v profilu se rozbije; hledáme v PATH sami)
+// (where.exe returns paths in the OEM code page => diacritics in the profile path break; search PATH ourselves)
 function which(cmd) {
   for (const dir of (process.env.PATH || '').split(path.delimiter)) {
     if (!dir) continue;
     const p = path.join(dir.replace(/^"|"$/g, ''), cmd);
-    try { if (fs.statSync(p).isFile()) return p; } catch { /* další */ }
+    try { if (fs.statSync(p).isFile()) return p; } catch { /* next */ }
   }
   return null;
 }
@@ -54,22 +54,22 @@ const CLAUDE = which('claude.exe') || which('claude') || 'claude.exe';
 const NODE = which('node.exe');
 const SSH = which('ssh.exe') || 'ssh.exe';
 const SCP = which('scp.exe') || 'scp.exe';
-// Cizí agenti jako subagenti Clauda (jen lokální Claude session): ext-agent.js je spouští a hlásí průběh na hook server
+// Third-party agents as Claude subagents (local Claude sessions only): ext-agent.js launches them and reports progress to the hook server
 const CODEX = which('codex.exe') || which('codex.cmd')
   || [path.join(process.env.LOCALAPPDATA || '', 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe')].find(p => fs.existsSync(p)) || null;
 const AGY = which('agy.exe') || [path.join(process.env.LOCALAPPDATA || '', 'agy', 'bin', 'agy.exe')].find(p => fs.existsSync(p)) || null;
 const EXT_AGENT = unpacked(path.join(__dirname, 'ext-agent.js')).replace(/\\/g, '/');
 const AGENT_LOGS = path.join(DATA_DIR, 'agent-logs');
 const CODEX_SESSIONS = path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'sessions');
-// motor => typ Claude agenta (most), popis pro Clauda
+// engine => Claude agent type (bridge), description for Claude
 const ENGINES = {
   claude: { type: 'claude', label: 'Claude', who: 'Anthropic Claude Code coding agent', exe: CLAUDE },
   codex: { type: 'codex', label: 'Codex', who: 'OpenAI Codex (GPT) coding agent', exe: CODEX },
   agy: { type: 'antigravity', label: 'Antigravity', who: 'Google Antigravity (Gemini) coding agent', exe: AGY },
-  peer: { type: 'peer', label: 'Chat', who: 'Another Orch session', exe: null },   // zpráva jiné session
+  peer: { type: 'peer', label: 'Chat', who: 'Another Orch session', exe: null },   // message to another session
 };
 const engineOf = (runId) => String(runId).split('-')[0];
-// Claude dostane vlastní subagenty "codex" / "antigravity" (Agent tool): ti jen předají zadání přes ext-agent.js
+// Claude gets its own "codex" / "antigravity" subagents (Agent tool): they only relay the task via ext-agent.js
 function bridgeAgent(engine, { type, label, who }) {
   return {
     description: `${who}. Use it when the user asks for ${label} or a ${label} subagent. ${label} does not see this conversation: `
@@ -87,7 +87,7 @@ Add --sandbox read-only when the task says read-only, no edits, review, analysis
 3. Reply with ${label}'s final output verbatim, including the thread id line. Do not summarize or add commentary.`,
   };
 }
-// subagenti pro Claude podle nastavení (zapnutí + nainstalovaní)
+// subagents for Claude according to settings (enabled + installed)
 function extAgentsJson(s) {
   const list = M.subsFor('claude').map(k => [ENGINES[k].type, bridgeAgent(k, ENGINES[k])]);
   if (M.config().peers) list.push(['peer', M.peerAgent('bash', s)]);
@@ -101,7 +101,7 @@ function send(channel, ...args) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, ...args);
 }
 
-const isShell = (s) => s.kind === 'shell' || s.kind === 'sshshell';     // obyčejný terminál (lokální / vzdálený)
+const isShell = (s) => s.kind === 'shell' || s.kind === 'sshshell';     // plain terminal (local / remote)
 const isRemote = (s) => s.kind === 'ssh' || s.kind === 'sshshell';
 
 function publicSession(s) {
@@ -130,18 +130,18 @@ function load() {
     for (const s of JSON.parse(fs.readFileSync(STORE, 'utf8'))) {
       sessions.set(s.id, { ...s, status: 'stopped', running: false, message: '', attention: false, updatedAt: s.createdAt });
     }
-  } catch { /* první spuštění */ }
+  } catch { /* first run */ }
 }
 
 // ------------------------------------------------------------------ hooks
 function writeHooksFile() {
   fs.mkdirSync(TMP, { recursive: true });
-  const runner = NODE ? `"${NODE}"` : `"${process.execPath}"`; // bez Node v PATH => electron v node režimu (env níže)
+  const runner = NODE ? `"${NODE}"` : `"${process.execPath}"`; // no Node in PATH => electron in node mode (env below)
   const hooks = {};
   for (const ev of HOOK_EVENTS) {
     hooks[ev] = hookEntry(ev, `${runner} "${HOOK_JS}" ${ev}`);
   }
-  // statusline Claude => data do GUI (horní panel + limity v sidebaru); v terminálu nic nevypisuje
+  // Claude statusline => data for the GUI (top bar + limits in the sidebar); prints nothing in the terminal
   const statusLine = { type: 'command', command: `${runner} "${HOOK_JS}" StatusLine`, padding: 0 };
   fs.writeFileSync(HOOKS_FILE, JSON.stringify({ hooks, statusLine, tui: TUI }, null, 1), 'utf8');
 }
@@ -151,7 +151,7 @@ const STATUS_BY_EVENT = {
   Notification: 'waiting', Stop: 'done', SessionEnd: 'idle',
 };
 
-// git větev s krátkou cache (statusline chodí často)
+// git branch with a short cache (statusline updates arrive often)
 const branchCache = new Map();
 function refreshBranch(s) {
   if (s.kind === 'ssh') return;
@@ -166,7 +166,7 @@ function refreshBranch(s) {
     });
 }
 
-// ------------------------------------------------------------------ limity účtu
+// ------------------------------------------------------------------ account limits
 const limitMap = new Map();   // key -> { key, label?, pct, reset }
 function setLimit(key, pct, reset, label) {
   limitMap.set(key, { key, pct, reset: reset || null, ...(label ? { label } : {}) });
@@ -180,7 +180,7 @@ function publishLimits() {
     try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(LIMITS_FILE, JSON.stringify(limits || {}), 'utf8'); } catch { }
   }
 }
-// Claude posílá limity až s první odpovědí API => po startu Orch ukázat poslední známé (bez těch, které se mezitím obnovily)
+// Claude sends limits only with the first API response => on Orch startup show the last known ones (minus those that have reset since)
 const LIMITS_FILE = path.join(DATA_DIR, 'limits.json');
 function loadLimits() {
   try {
@@ -189,47 +189,7 @@ function loadLimits() {
       if (it && it.key && !(r && r < Date.now())) limitMap.set(it.key, it);
     }
     publishLimits();
-  } catch { /* zatím nic */ }
-}
-
-// Stejný endpoint jako /usage v Claude Code (vč. per-model limitů, např. Fable).
-// OAuth token se čte z ~/.claude/.credentials.json, posílá se jen na api.anthropic.com a nikam se neloguje.
-const CREDS = path.join(os.homedir(), '.claude', '.credentials.json');
-let usageBlockedMtime = 0;
-let usageLastAt = 0;
-async function fetchUsage(force = false) {
-  if (SMOKE && !process.env.ORCH_SMOKE_USAGE) return;
-  if (!force && Date.now() - usageLastAt < 60000) return;
-  usageLastAt = Date.now();
-  let token, mtime;
-  try {
-    mtime = fs.statSync(CREDS).mtimeMs;
-    if (mtime === usageBlockedMtime) return;                    // token už jednou odmítnut; čekáme na obnovu
-    const oauth = JSON.parse(fs.readFileSync(CREDS, 'utf8')).claudeAiOauth || {};
-    if (oauth.expiresAt && oauth.expiresAt < Date.now()) return; // Claude si ho obnoví sám
-    token = oauth.accessToken;
-  } catch { return; }
-  if (!token) return;
-  try {
-    const r = await fetch('https://api.anthropic.com/api/oauth/usage', {
-      headers: { Authorization: `Bearer ${token}`, 'anthropic-beta': 'oauth-2025-04-20', 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(10000),
-    });
-    if (r.status === 401 || r.status === 403) { usageBlockedMtime = mtime; return; }
-    if (!r.ok) return;
-    const u = await r.json();
-    const num = (v) => (typeof v === 'number' && isFinite(v) ? v : null);
-    for (const key of ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet']) {
-      const v = u[key];
-      if (v && num(v.utilization) !== null) setLimit(key, v.utilization, v.resets_at);
-    }
-    for (const m of Array.isArray(u.model_scoped) ? u.model_scoped : []) {
-      if (m && m.display_name && num(m.utilization) !== null) {
-        setLimit('seven_day_' + m.display_name.toLowerCase().replace(/\W+/g, '_'), m.utilization, m.resets_at, m.display_name);
-      }
-    }
-    publishLimits();
-  } catch { /* offline apod. */ }
+  } catch { /* nothing yet */ }
 }
 
 function onStatusLine(s, p) {
@@ -240,7 +200,7 @@ function onStatusLine(s, p) {
     cost: num(p.cost?.total_cost_usd),
     branch: s.stats?.branch || '',
   };
-  // limity ze statusline (five_hour, seven_day …) – sloučí se s daty z /api/oauth/usage
+  // limits from the statusline (five_hour, seven_day …) – merged with data from /api/oauth/usage
   for (const [key, v] of Object.entries(p.rate_limits || {})) {
     const pct = num(v?.used_percentage ?? v?.utilization);
     if (pct !== null) setLimit(key, pct, v?.resets_at || null);
@@ -252,13 +212,13 @@ function onStatusLine(s, p) {
   if (changed) { emit(s); saveSoon(); }
 }
 
-// ------------------------------------------------------------------ agenti (podúlohy session)
+// ------------------------------------------------------------------ agents (session subtasks)
 function addAgent(s, id, type, desc) {
   s.agents ||= new Map();
   if (s.agents.has(id)) { if (desc) s.agents.get(id).desc = desc; return; }
   s.agents.set(id, { id, type: type || 'agent', desc: desc || '', tool: '', started: Date.now() });
 }
-// přesný popis zapisuje Claude vedle přepisu agenta (jen lokálně; u SSH se použije popis z PreToolUse)
+// Claude writes the exact description next to the agent transcript (local only; SSH uses the description from PreToolUse)
 function agentMeta(s, id, tries = 4) {
   if (s.kind !== 'claude' || !s.transcriptPath || !/^[\w-]+$/.test(id)) return;
   const file = path.join(s.transcriptPath.replace(/\.jsonl$/i, ''), 'subagents', `agent-${id}.meta.json`);
@@ -285,18 +245,18 @@ function onAgentHook(s, event, p) {
   } else if (event === 'SubagentStop') {
     const a = s.agents?.get(p.agent_id);
     if (a?.extRun && a.pid) { const run = (s.extRuns || []).find(r => r.id === a.extRun); if (run && !run.ended) { try { process.kill(a.pid); } catch { } run.ended = true; } }
-    if (a?.extRun) cancelPeer(a.extRun, 'agent byl zastaven');
+    if (a?.extRun) cancelPeer(a.extRun, 'the agent was stopped');
     s.agents?.delete(p.agent_id);
   }
   emit(s);
 }
-// Stop nese seznam práce na pozadí => srovnat (např. agenti přerušení klávesou Esc SubagentStop nepošlou)
+// Stop carries the list of background work => reconcile (e.g. agents interrupted with Esc don't send SubagentStop)
 function reconcileAgents(s, tasks) {
   if (!Array.isArray(tasks)) return;
   const live = tasks.filter(t => t && t.type === 'subagent' && /^(running|pending)$/.test(t.status));
   const ids = new Set(live.map(t => t.id));
   for (const id of [...(s.agents?.keys() || [])]) if (!ids.has(id) && !RUN_RE.test(id)) {
-    const a = s.agents.get(id); if (a?.extRun) cancelPeer(a.extRun, 'agent byl zastaven');
+    const a = s.agents.get(id); if (a?.extRun) cancelPeer(a.extRun, 'the agent was stopped');
     s.agents.delete(id);
   }
   for (const t of live) addAgent(s, t.id, t.agent_type, String(t.description || '').slice(0, 200));
@@ -308,10 +268,10 @@ function onHook(tabId, event, p) {
   if (event === 'StatusLine') return onStatusLine(s, p);
   if (event.startsWith('Ext')) return onExtEvent(s, event, p);
   if (event === 'PreToolUse' || event === 'SubagentStart' || event === 'SubagentStop') return onAgentHook(s, event, p);
-  if (event === 'PostToolUse' && p.agent_id) {           // nástroj agenta: hlavní stav session nemění
+  if (event === 'PostToolUse' && p.agent_id) {           // agent tool: does not change the main session status
     const a = s.agents?.get(p.agent_id);
     if (a && !a.extRun) a.tool = String(p.tool_name || '').slice(0, 60);
-    if (s.status === 'waiting') { s.status = 'running'; s.message = ''; s.updatedAt = Date.now(); }   // povolení už dostal
+    if (s.status === 'waiting') { s.status = 'running'; s.message = ''; s.updatedAt = Date.now(); }   // permission already granted
     return emit(s);
   }
   const prev = s.status;
@@ -330,7 +290,7 @@ function onHook(tabId, event, p) {
   }
   if (event === 'Stop') {
     reconcileAgents(s, p.background_tasks);
-    if (s.agents?.size) status = 'running';              // ještě není hotovo: na pozadí pracují agenti
+    if (s.agents?.size) status = 'running';              // not done yet: agents are working in the background
   } else if (event === 'SessionEnd' || (event === 'SessionStart' && /^(startup|resume)$/.test(p.source || ''))) {
     s.agents?.clear(); s.agentQueue = [];
   }
@@ -341,7 +301,7 @@ function onHook(tabId, event, p) {
   saveSoon();
 }
 
-// ------------------------------------------------------------------ cizí agenti (Codex, Antigravity)
+// ------------------------------------------------------------------ third-party agents (Codex, Antigravity)
 const okThread = (t) => typeof t === 'string' && /^[\w-]{8,80}$/.test(t);
 const RUN_RE = /^(codex|agy|claude|peer)-[0-9a-f]{8}$/;
 function onExtEvent(s, event, p) {
@@ -367,13 +327,13 @@ function onExtEvent(s, event, p) {
   else if (event === 'ExtEnd') {
     if (okThread(p.thread_id)) run.thread = p.thread_id;
     run.ok = !!p.ok; run.ended = true;
-    if (run.agent) { const a = s.agents?.get(run.agent); if (a) { a.pid = 0; a.tool = p.ok ? 'hotovo' : 'chyba'; } }
+    if (run.agent) { const a = s.agents?.get(run.agent); if (a) { a.pid = 0; a.tool = p.ok ? 'done' : 'error'; } }
     else s.agents?.delete(id);
   }
   s.updatedAt = Date.now();
   emit(s); saveSoon();
 }
-// Claude může běh ukončit (zastavení úlohy na pozadí) => ExtEnd nepřijde; agenta podle PID uklidíme
+// Claude may end the run (stopping a background task) => no ExtEnd arrives; clean up the agent by PID
 setInterval(() => {
   for (const s of sessions.values()) for (const a of [...(s.agents?.values() || [])]) {
     if (!isExtType(a.type) || !a.pid) continue;
@@ -385,7 +345,7 @@ setInterval(() => {
   }
 }, 5000);
 
-// přepis vlákna Codexu: ~/.codex/sessions/RRRR/MM/DD/rollout-…-<vlákno>.jsonl
+// Codex thread transcript: ~/.codex/sessions/YYYY/MM/DD/rollout-…-<thread>.jsonl
 async function findRollout(thread) {
   const suffix = `-${thread}.jsonl`;
   const days = [];
@@ -433,7 +393,7 @@ function parseCodexRollout(text) {
   return items.slice(-200);
 }
 
-// záznam běhu Antigravity (stream-json z agy, první řádek = zadání od Orch)
+// Antigravity run log (stream-json from agy, first line = task from Orch)
 function parseAgyLog(text) {
   const items = [];
   const clip = (t, n) => { t = String(t ?? ''); return t.length > n ? t.slice(0, n) + '\n… (truncated)' : t; };
@@ -491,7 +451,7 @@ function startHookServer() {
         const tab = String(req.headers['x-orch-tab'] || '');
         const rawEvent = req.headers['x-orch-event'];
         try {
-          if (rawEvent) {                                   // SSH: tělo = surový payload Claude (může být obří u PostToolUse)
+          if (rawEvent) {                                   // SSH: body = raw Claude payload (can be huge for PostToolUse)
             onHook(tab, String(rawEvent), tooBig ? {} : JSON.parse(body || '{}'));
           } else {
             const { event, payload } = JSON.parse(body);
@@ -504,10 +464,10 @@ function startHookServer() {
   });
 }
 
-// ------------------------------------------------------------------ session mezi sebou (stejná složka)
-// Agent A pošle zprávu session B ("zavolej agenta XY"): Orch ji vloží do chatu B (když B pracuje, počká; když neběží,
-// spustí ji), počká na konec odpovědi a text odpovědi vrátí A. U A je to vidět jako agent, Náhled ukazuje chat B.
-const peerWaits = new Map();          // id požadavku -> { from, to }
+// ------------------------------------------------------------------ sessions talking to each other (same folder)
+// Agent A sends a message to session B ("call agent XY"): Orch pastes it into B's chat (if B is busy, it waits; if B is not
+// running, it starts it), waits for the reply to finish and returns its text to A. A shows it as an agent; Preview shows B's chat.
+const peerWaits = new Map();          // request id -> { from, to }
 const normRemote = (d) => String(d || '~').trim().replace(/\/+$/, '').replace(/^~\//, '~/') || '~';
 const sameFolder = (a, b) => a.id !== b.id && !isShell(a) && !isShell(b) && (isRemote(a) || isRemote(b)
   ? a.kind === 'ssh' && b.kind === 'ssh' && a.host === b.host && normRemote(a.cwd) === normRemote(b.cwd)
@@ -522,7 +482,7 @@ function findPeer(s, name) {
   const part = list.filter(x => x.name.toLowerCase().includes(n));
   return part.length === 1 ? part[0] : null;
 }
-// A čeká na B, B čeká na C … nesmí vést zpět k volajícímu (zablokovali by se navzájem)
+// A waits for B, B waits for C … must not lead back to the caller (they would deadlock)
 function wouldCycle(from, to) {
   const seen = new Set(); const stack = [to];
   while (stack.length) {
@@ -537,7 +497,7 @@ async function waitUntil(fn, ms, what, job) {
   while (Date.now() < end) { if (job?.cancelled) throw new Error(job.why || 'cancelled'); const r = fn(); if (r) return r; await sleep(500); }
   throw new Error(`timed out (${what})`);
 }
-// text hlavní konverzace session (pro odpověď a Náhled)
+// text of the session's main conversation (for the reply and Preview)
 async function mainItems(s) {
   if (M.isMainKind(s.kind)) { const r = await M.transcript(s, 0); return r.ok ? r.items : []; }
   if (s.kind === 'ssh') {
@@ -552,9 +512,9 @@ async function mainItems(s) {
   try { await fh.read(buf, 0, len, st.size - len); } finally { await fh.close(); }
   return parseTranscript(buf.toString('utf8'));
 }
-// SSH session: vzdálený Claude volá curl přes reverzní tunel (-R) na hook server
-//   GET /peer/list · POST /peer/ask?to=<název> (tělo = zpráva) · GET /peer/wait/<id>
-// Odpověď do 9 min, jinak AGENT_STILL_RUNNING s příkazem pro další čekání (limit nástroje Bash je 10 min).
+// SSH session: the remote Claude calls the hook server with curl through the reverse tunnel (-R)
+//   GET /peer/list · POST /peer/ask?to=<name> (body = message) · GET /peer/wait/<id>
+// Reply within 9 min, otherwise AGENT_STILL_RUNNING with a command to keep waiting (the Bash tool limit is 10 min).
 const peerHttpJobs = new Map();       // id -> { done, code, out, waiters }
 function peerCurl(s, rport, pathPart) {
   return `curl -s --max-time 600 -H "x-orch-token: ${TOKEN}" -H "x-orch-tab: ${s.id}" "http://127.0.0.1:${rport}/peer/${pathPart}"`;
@@ -580,8 +540,8 @@ function peerHttp(req, res) {
   const reply = (code, text) => { replied = true; res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8' }); res.end(text); };
   if (!s) return reply(403, 'Orch: unknown session\n');
   const url = new URL(req.url, 'http://x');
-  // SSH (curl): spojení přerušené před odpovědí = agent byl zastaven
-  res.on('close', () => { peerLog('http close', req.url, `replied=${replied} peerId=${httpJob?.peerId} done=${httpJob?.done}`); if (!replied && httpJob?.peerId && !httpJob.done) cancelPeer(httpJob.peerId, 'agent byl zastaven'); });
+  // SSH (curl): connection closed before the reply = the agent was stopped
+  res.on('close', () => { peerLog('http close', req.url, `replied=${replied} peerId=${httpJob?.peerId} done=${httpJob?.done}`); if (!replied && httpJob?.peerId && !httpJob.done) cancelPeer(httpJob.peerId, 'the agent was stopped'); });
   const wait = (id) => {
     const job = peerHttpJobs.get(id);
     if (!job) return reply(404, 'Orch: request does not exist (already handled?)\n');
@@ -602,7 +562,7 @@ function peerHttp(req, res) {
       const job = { done: false, out: '', waiters: new Set() };
       peerHttpJobs.set(id, job);
       let to = url.searchParams.get('to') || '', task = body.replace(/\r/g, '').trim();
-      const m = task.match(/^to:[ \t]*(.+)\n?/i);                   // první řádek těla: "to: <název>"
+      const m = task.match(/^to:[ \t]*(.+)\n?/i);                   // first line of the body: "to: <name>"
       if (m) { to = to || m[1].trim(); task = task.slice(m[0].length).trim(); }
       onPeer({ to, task, httpJob: job }, s, (code, out) => {
         job.done = true; job.out = out;
@@ -638,7 +598,7 @@ async function onPeer(req, s, answer) {
   const run = (s.extRuns || []).find(r => r.id === id); if (run) run.target = t.id;
   const tool = (x) => onExtEvent(s, 'ExtTool', { agent_id: id, tool: x });
   peerWaits.set(id, { from: s.id, to: t.id });
-  // jedna zpráva po druhé (do jednoho chatu nelze psát souběžně)
+  // one message at a time (a chat cannot be written to concurrently)
   const prev = t.peerQueue || Promise.resolve();
   let release; t.peerQueue = new Promise(r => { release = r; });
   try {
@@ -660,7 +620,7 @@ async function onPeer(req, s, answer) {
     tool('writing');
     await waitUntil(() => { if (!ptys.has(t.id)) throw new Error(`session "${t.name}" exited`); return t.status === 'running' || (t.updatedAt > sentAt && t.status === 'done'); }, 120000, 'the session did not pick up the message', job);
     await waitUntil(() => { if (!ptys.has(t.id)) throw new Error(`session "${t.name}" exited`); return t.status === 'done' || t.status === 'idle'; }, 6 * 3600e3, 'reply', job);
-    await sleep(1500);                                           // přepis se dopisuje
+    await sleep(1500);                                           // transcript is still being written
     let reply = '';
     for (let i = 0; i < 6 && !reply; i++) {
       const items = await mainItems(t);
@@ -676,7 +636,7 @@ async function onPeer(req, s, answer) {
     onExtEvent(s, 'ExtEnd', { agent_id: id, ok: false });
   } finally { peerWaits.delete(id); peerJobs.delete(id); release(); }
 }
-// zrušení zprávy: ve frontě se nedoručí; už doručenou cílová session přeruší (Esc), jako by ji zastavil uživatel
+// cancelling a message: if queued it is not delivered; if already delivered the target session interrupts it (Esc), as if the user stopped it
 const peerJobs = new Map();
 const peerLog = (...a) => { if (SMOKE) try { fs.appendFileSync(path.join(SMOKE, 'peer.log'), new Date().toISOString().slice(11, 23) + ' ' + a.join(' ') + '\n'); } catch { } };
 function cancelPeer(id, why) {
@@ -686,10 +646,10 @@ function cancelPeer(id, why) {
   job.cancelled = true; job.why = why || 'cancelled';
   const t = job.target, p = ptys.get(t.id);
   if (job.delivered && p && ['running', 'waiting'].includes(t.status)) {
-    try { p.write('\x1b'); } catch { }                         // přerušení (jako Ctrl+C za běhu)
-    // Claude po přerušení klávesou Esc nepošle Stop => stav srovnat ručně (další hook ho případně vrátí na "pracuje").
-    // Přerušenou zprávu může vrátit do pole pro psaní => smazat ji Ctrl+U (smaže řádek; v prázdném poli nic nedělá –
-    // na rozdíl od Ctrl+C, které by v prázdném poli připravilo ukončení Clauda). Dvakrát, kdyby se vrátila později.
+    try { p.write('\x1b'); } catch { }                         // interrupt (like Ctrl+C while running)
+    // After an Esc interrupt Claude sends no Stop => fix the status manually (the next hook may set it back to "running").
+    // It may put the interrupted message back into the input box => clear it with Ctrl+U (deletes the line; does nothing in
+    // an empty box – unlike Ctrl+C, which in an empty box would arm Claude's exit). Twice, in case it comes back later.
     if (t.kind === 'claude' || t.kind === 'ssh') {
       const kill = '\x15'.repeat(2 * (job.lines || 1) + 6);
       for (const ms of [1800, 4000]) setTimeout(() => { if (ptys.get(t.id) === p && !['running', 'waiting'].includes(t.status)) { try { p.write(kill); } catch { } } }, ms);
@@ -699,7 +659,7 @@ function cancelPeer(id, why) {
   job.cancel(job.why);
 }
 
-// ------------------------------------------------------------------ Codex / Antigravity jako hlavní agent, nastavení
+// ------------------------------------------------------------------ Codex / Antigravity as the main agent, settings
 const M = require('./mains')({
   sessions, ptys, emit, saveSoon, attention, setLimit, publishLimits, findRollout, parseCodexRollout,
   DATA_DIR, TMP, TOKEN, AGENT_LOGS, EXT_AGENT, CLAUDE, CODEX, AGY, NODE, CODEX_SESSIONS, SMOKE, hookPort: () => hookPort, onPeer, t: tr, onLang: (l) => I18N.setLang(l), peerNames: (s) => peersOf(s).map(x => x.name),
@@ -714,9 +674,9 @@ function startPty(s, { fresh = false } = {}) {
   if (ptys.has(s.id)) return;
   const env = { ...process.env, ORCH_TAB_ID: s.id, ORCH_PORT: String(hookPort), ORCH_TOKEN: TOKEN,
     TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'orch' };
-  delete env.NO_COLOR;          // terminál barvy umí; NO_COLOR zděděné od rodiče by Clauda odbarvilo
+  delete env.NO_COLOR;          // the terminal supports colors; NO_COLOR inherited from the parent would strip Claude's colors
   delete env.FORCE_COLOR;
-  // proměnné rodičovské Claude session (když orch spustíš z Claude terminálu) nesmí prosáknout dál
+  // variables of a parent Claude session (when orch is started from a Claude terminal) must not leak through
   for (const k of Object.keys(env)) {
     if (k === 'CLAUDECODE' || k === 'CLAUDE_PID' || /^CLAUDE_CODE_(CHILD|SESSION|MESSAGING|ENTRYPOINT|EXECPATH|SSE)/.test(k)) delete env[k];
   }
@@ -732,7 +692,7 @@ function startPty(s, { fresh = false } = {}) {
     args = [];
   } else if (s.kind === 'sshshell') {
     file = SSH;
-    // když složka neexistuje, zůstane se v domovské
+    // if the folder does not exist, stay in the home folder
     args = ['-t', '-o', 'ServerAliveInterval=30', s.host, `cd ${remoteDir(s.cwd)}; exec "${'${SHELL:-/bin/sh}'}" -l`];
   } else if (s.kind === 'ssh') {
     ({ file, args } = sshCommand(s, fresh));
@@ -777,8 +737,8 @@ function startPty(s, { fresh = false } = {}) {
 }
 
 // ------------------------------------------------------------------ SSH
-// Vzdálený claude dostane hooky/statusline inline přes --settings; ty posílají události curlem
-// do reverzního tunelu (-R) zpět na lokální hook server. Na vzdáleném stroji se nic neinstaluje.
+// The remote claude gets hooks/statusline inline via --settings; they send events with curl
+// through the reverse tunnel (-R) back to the local hook server. Nothing is installed on the remote machine.
 const shq = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;   // POSIX single-quote
 function remoteDir(d) {
   d = String(d || '~').trim() || '~';
@@ -821,12 +781,12 @@ function sshHosts() {
       const m = line.match(/^\s*Host\s+(.+)$/i);
       if (m) for (const h of m[1].split(/\s+/)) if (h && !/[*?!]/.test(h) && h !== 'github.com') hosts.add(h);
     }
-  } catch { /* žádný config */ }
+  } catch { /* no config */ }
   for (const s of sessions.values()) if (isRemote(s) && s.host) hosts.add(s.host);
   return [...hosts];
 }
 
-// nahraje lokální soubory na vzdálený stroj (/tmp/orch-pastes) a vrátí vzdálené cesty
+// uploads local files to the remote machine (/tmp/orch-pastes) and returns the remote paths
 async function uploadToRemote(s, localPaths) {
   const dir = '/tmp/orch-pastes';
   await sshExec(s.host, `mkdir -p ${dir}`);
@@ -851,7 +811,7 @@ function uniqueName(base) {
 ipcMain.handle('sessions:list', () => [...sessions.values()].map(publicSession));
 ipcMain.handle('limits:get', () => limits);
 
-// uspořádání sidebaru: pole prvků "idSession" | { group, name, collapsed, items: [idSession] }
+// sidebar layout: array of "sessionId" | { group, name, collapsed, items: [sessionId] }
 const LAYOUT = path.join(DATA_DIR, 'layout.json');
 function cleanLayout(v) {
   const str = (x) => typeof x === 'string' && x.length > 0 && x.length < 100;
@@ -900,7 +860,7 @@ ipcMain.handle('session:active', (_e, id) => {
 });
 ipcMain.handle('session:title', (_e, id, title) => {
   const s = sessions.get(id); if (!s) return;
-  s.title = String(title || '').replace(/^[^\p{L}\p{N}]+/u, '').slice(0, 120); // pryč se spinnerem "✳ "
+  s.title = String(title || '').replace(/^[^\p{L}\p{N}]+/u, '').slice(0, 120); // strip the "✳ " spinner
   emit(s); saveSoon();
 });
 
@@ -912,17 +872,17 @@ ipcMain.on('pty:write', (_e, id, data) => {
 ipcMain.on('pty:resize', (_e, id, cols, rows) => {
   if (cols > 1 && rows > 1) lastSize = { cols, rows };
   const p = ptys.get(id);
-  if (p && cols > 1 && rows > 1) { try { p.resize(cols, rows); } catch { /* proces právě skončil */ } }
+  if (p && cols > 1 && rows > 1) { try { p.resize(cols, rows); } catch { /* the process just exited */ } }
 });
 
-// Ctrl+V: obrázek => uloží PNG a vrátí cestu; soubory z Průzkumníka => cesty; jinak text
-// (Electron 45: asynchronní W3C-like API – clipboard.read() => ClipboardItem[])
+// Ctrl+V: image => saves a PNG and returns its path; files from Explorer => paths; otherwise text
+// (Electron 45: async W3C-like API – clipboard.read() => ClipboardItem[])
 const IMAGE_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
 ipcMain.handle('clipboard:paste', async () => {
   let items = [];
-  try { items = await clipboard.read(); } catch { /* prázdná schránka */ }
+  try { items = await clipboard.read(); } catch { /* empty clipboard */ }
   const types = items.flatMap(i => i.types);
-  // 1) soubory zkopírované v Průzkumníku
+  // 1) files copied in Explorer
   for (const it of items) {
     if (it.types.includes('text/uri-list')) {
       const uris = (await (await it.getType('text/uri-list')).text()).split(/\r?\n/).filter(u => u.startsWith('file:'));
@@ -930,14 +890,14 @@ ipcMain.handle('clipboard:paste', async () => {
       if (paths.length) return { text: paths.join(' ') + ' ', types };
     }
   }
-  // 2) text má přednost (např. buňky z Excelu nesou text i obrázek)
+  // 2) text takes precedence (e.g. Excel cells carry both text and an image)
   for (const it of items) {
     if (it.types.includes('text/plain')) {
       const text = await (await it.getType('text/plain')).text();
       if (text) return { text, types };
     }
   }
-  // 3) obrázek => PNG soubor => vložit cestu (Claude Code z ní udělá přílohu)
+  // 3) image => PNG file => paste its path (Claude Code turns it into an attachment)
   for (const it of items) {
     const t = it.types.find(x => IMAGE_EXT[x]) || it.types.find(x => x.startsWith('image/'));
     if (!t) continue;
@@ -963,15 +923,15 @@ ipcMain.handle('image:save', async (_e, bytes, mime, id) => {
   }
   return quoteIfNeeded(file);
 });
-// přetažené / zkopírované soubory: u SSH session je nahrajeme na vzdálený stroj
+// dropped / copied files: for SSH sessions upload them to the remote machine
 ipcMain.handle('files:prepare', async (_e, id, paths) => {
   const s = sessions.get(id);
   if (s && isRemote(s)) return (await uploadToRemote(s, paths)).map(p => shq(p).replace(/^'(\S+)'$/, '$1'));
   return paths.map(quoteIfNeeded);
 });
-// ------------------------------------------------------------------ přepis konverzace pro panel Náhled
+// ------------------------------------------------------------------ conversation transcript for the Preview panel
 const TRANSCRIPT_TAIL = 3e6;
-// agent = konverzace agenta: navíc volání nástrojů a (zkrácené) výsledky
+// agent = agent conversation: also tool calls and (truncated) results
 function toolSummary(b) {
   const i = b.input || {};
   const main = i.command || i.file_path || i.path || i.pattern || i.url || i.query || i.description || i.prompt || i.skill || '';
@@ -986,7 +946,7 @@ function parseTranscript(text, agent = false) {
   const items = [];
   const calls = new Map();
   for (const line of text.split('\n')) {
-    if (!line.startsWith('{')) continue;                 // první řádek může být useknutý
+    if (!line.startsWith('{')) continue;                 // the first line may be cut off
     let d; try { d = JSON.parse(line); } catch { continue; }
     if ((d.type !== 'assistant' && d.type !== 'user') || d.isMeta || (d.isSidechain && !agent) || !d.message) continue;
     const c = d.message.content;
@@ -1001,13 +961,13 @@ function parseTranscript(text, agent = false) {
     const parts = typeof c === 'string' ? [c] : Array.isArray(c) ? c.filter(b => b && b.type === 'text').map(b => String(b.text || '')) : [];
     for (const t of parts) {
       const x = t.trim();
-      if (!x || (d.type === 'user' && x.startsWith('<'))) continue;   // <command-name>, <system-reminder> apod.
+      if (!x || (d.type === 'user' && x.startsWith('<'))) continue;   // <command-name>, <system-reminder> etc.
       items.push({ role: d.type, text: d.type === 'user' ? x.slice(0, agent ? 6000 : 1500) : x });
     }
   }
   return items.slice(agent ? -200 : -60);
 }
-// konverzace agentů leží vedle přepisu session: <přepis>/subagents/agent-<id>.jsonl (+ .meta.json s popisem)
+// agent conversations sit next to the session transcript: <transcript>/subagents/agent-<id>.jsonl (+ .meta.json with the description)
 const agentDir = (s) => `${s.transcriptPath.replace(/\.jsonl$/i, '')}/subagents`;
 const okAgentId = (a) => /^[\w-]{1,80}$/.test(String(a || ''));
 ipcMain.handle('agents:list', async (_e, id) => {
@@ -1034,7 +994,7 @@ ipcMain.handle('agents:list', async (_e, id) => {
       const st = await Promise.all(names.map(async n => ({ n, t: (await fs.promises.stat(path.join(dir, n))).birthtimeMs })));
       for (const { n, t } of st.sort((a, b) => b.t - a.t).slice(0, 40)) { add(n, await fs.promises.readFile(path.join(dir, n), 'utf8')); out[out.length - 1].t = t; }
     }
-  } catch { /* žádní agenti */ }
+  } catch { /* no agents */ }
   return [...out, ...extRuns()].sort((a, b) => b.t - a.t).map(({ t, ...a }) => a);
 });
 ipcMain.handle('transcript:get', async (_e, id, since, agentId) => {
@@ -1052,7 +1012,7 @@ ipcMain.handle('transcript:get', async (_e, id, since, agentId) => {
         if (since && mt && mt === since) return { ok: true, unchanged: true };
         return { ok: true, mtime: mt, items: await mainItems(t) };
       }
-      if (run.engine === 'agy') {               // celé vlákno = záznamy všech běhů se stejným vláknem
+      if (run.engine === 'agy') {               // whole thread = logs of all runs with the same thread
         const runs = run.thread ? (s.extRuns || []).filter(r => r.engine === 'agy' && r.thread === run.thread && r.log) : [run];
         const files = runs.map(r => r.log).filter(f => f && fs.existsSync(f));
         if (!files.length) return { ok: false, error: 'Antigravity is starting…' };
@@ -1061,7 +1021,7 @@ ipcMain.handle('transcript:get', async (_e, id, since, agentId) => {
         const text = files.map(f => fs.readFileSync(f, 'utf8').slice(-TRANSCRIPT_TAIL)).join('\n');
         return { ok: true, mtime: mt, items: parseAgyLog(text) };
       }
-      if (run.engine === 'claude') {              // přepis Clauda: ~/.claude/projects/<složka>/<id>.jsonl
+      if (run.engine === 'claude') {              // Claude transcript: ~/.claude/projects/<folder>/<id>.jsonl
         if (!run.thread) return { ok: false, error: 'Claude is starting…' };
         if (!run.rollout || !fs.existsSync(run.rollout)) {
           const root = path.join(os.homedir(), '.claude', 'projects');
@@ -1111,12 +1071,12 @@ ipcMain.handle('paste:native', () => { if (win) win.webContents.paste(); });
 
 ipcMain.handle('folders:candidates', () => {
   const seen = new Set(); const out = [];
-  const recent = [...sessions.values()].filter(s => !isRemote(s)).sort((a, b) => b.createdAt - a.createdAt).map(s => s.cwd);   // jen lokální
+  const recent = [...sessions.values()].filter(s => !isRemote(s)).sort((a, b) => b.createdAt - a.createdAt).map(s => s.cwd);   // local only
   let work = [];
   try {
     work = fs.readdirSync(WORK_ROOT, { withFileTypes: true })
       .filter(d => d.isDirectory() && !d.name.startsWith('.')).map(d => path.join(WORK_ROOT, d.name));
-  } catch { /* nic */ }
+  } catch { /* nothing */ }
   for (const p of [...recent, ...work]) {
     const k = p.toLowerCase();
     if (!seen.has(k)) { seen.add(k); out.push({ path: p, recent: recent.includes(p) }); }
@@ -1130,10 +1090,10 @@ ipcMain.handle('folders:pick', async () => {
 ipcMain.handle('shell:openFolder', (_e, p) => shell.openPath(p));
 ipcMain.handle('shell:openExternal', (_e, url) => {
   if (/^(https?|mailto):/i.test(String(url))) return shell.openExternal(url);
-  // file: záměrně neotvíráme – odkaz ve výstupu (i ze vzdáleného stroje) by kliknutím spustil program
+  // file: is deliberately not opened – a link in the output (even from a remote machine) could launch a program on click
 });
 
-// ------------------------------------------------------------------ okno
+// ------------------------------------------------------------------ window
 function createWindow() {
   win = new BrowserWindow({
     width: 1500, height: 920, minWidth: 700, minHeight: 400, show: !SMOKE,
@@ -1146,7 +1106,7 @@ function createWindow() {
   Menu.setApplicationMenu(null);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   if (process.platform === 'win32') {
-    // ikona na hlavním panelu se řídí AppUserModelID, ne ikonou okna
+    // the taskbar icon follows the AppUserModelID, not the window icon
     win.setAppDetails({
       appId: APP_ID, appIconPath: ICON, appIconIndex: 0,
       relaunchCommand: `"${EXE}"`, relaunchDisplayName: 'Orch',
@@ -1156,10 +1116,10 @@ function createWindow() {
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type === 'keyDown' && input.key === 'F12') win.webContents.toggleDevTools();
   });
-  win.webContents.on('will-navigate', e => e.preventDefault());   // okno nikdy neopustí aplikaci
+  win.webContents.on('will-navigate', e => e.preventDefault());   // the window never navigates away from the app
   win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
   win.on('close', e => {
-    if (SMOKE || updating) return;                            // instalace aktualizace: session se po startu obnoví
+    if (SMOKE || updating) return;                            // installing an update: sessions are restored after restart
     const running = [...ptys.keys()].length;
     if (running && dialog.showMessageBoxSync(win, {
       type: 'question', buttons: [tr('Close'), tr('Cancel')], defaultId: 1, cancelId: 1,
@@ -1169,28 +1129,28 @@ function createWindow() {
   });
 }
 
-const APP_ID = SMOKE ? 'orch.smoke' : 'orch.claude.sessions';   // test nesmí sahat na zástupce skutečné aplikace
+const APP_ID = SMOKE ? 'orch.smoke' : 'orch.claude.sessions';   // the test must not touch the real app's shortcut
 const ICON = unpacked(path.join(__dirname, '..', 'assets', 'icon.ico'));
 app.setAppUserModelId(APP_ID);
 if (process.platform === 'win32') app.setToastActivatorCLSID('{7B0C5E0A-3F4D-4C1B-9A52-6E1D0F8C2B71}');
-// nainstalovaná verze: Orch.exe z instalátoru; vývoj: out/Orch/Orch.exe (scripts/brand.mjs) s vlastním názvem a ikonou
+// installed build: Orch.exe from the installer; development: out/Orch/Orch.exe (scripts/brand.mjs) with its own name and icon
 const PACKAGED = __dirname.includes('app.asar');
 const EXE = PACKAGED ? process.execPath : path.join(__dirname, '..', 'out', 'Orch', 'Orch.exe');
 let updating = false;
 
-// zástupce ve Start menu se stejným AppUserModelID => správná ikona i u připnuté aplikace
+// Start menu shortcut with the same AppUserModelID => correct icon for the pinned app too
 function ensureShortcut() {
-  if (process.platform !== 'win32' || SMOKE || PACKAGED) return;   // nainstalovanou verzi zástupce dělá instalátor
+  if (process.platform !== 'win32' || SMOKE || PACKAGED) return;   // for the installed build the installer creates the shortcut
   const lnk = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Orch.lnk');
   if (!fs.existsSync(EXE)) return;
   try {
     const cur = fs.existsSync(lnk) ? shell.readShortcutLink(lnk) : null;
-    // Electron si zástupce při notifikaci přepisuje sám (bez argumentů a ikony) – to je v pořádku, vše nese Orch.exe
+    // Electron rewrites the shortcut itself on notifications (no args or icon) – that's fine, Orch.exe carries everything
     if (!cur || cur.target.toLowerCase() !== EXE.toLowerCase() || cur.args || cur.appUserModelId !== APP_ID) {
       shell.writeShortcutLink(lnk, cur ? 'replace' : 'create',
         { target: EXE, cwd: path.dirname(EXE), args: '', icon: EXE, iconIndex: 0, appUserModelId: APP_ID, description: 'Orch' });
     }
-  } catch { /* nevadí */ }
+  } catch { /* ignore */ }
 }
 app.whenReady().then(async () => {
   load();

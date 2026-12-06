@@ -3,7 +3,7 @@
 
 const $ = (s) => document.querySelector(s);
 const tr = I18N.t;            // UI text: English source, Czech in src/i18n.js
-const sessions = new Map();   // id -> session data z main
+const sessions = new Map();   // id -> session data from main
 const terms = new Map();      // id -> { term, fit, el, webgl, lastTitle }
 let activeId = null;
 let fontSize = Number(localStorage.getItem('fontSize')) || 14;
@@ -19,7 +19,7 @@ const STATUS = {
   stopped: 'not running',
 };
 
-// teplá tmavá paleta (claude.ai dark); ANSI barvy posunuté do teplých tónů
+// warm dark palette (claude.ai dark); ANSI colors shifted to warm tones
 const THEME = {
   background: '#262624', foreground: '#f0eee6', cursor: '#d97757', cursorAccent: '#262624',
   selectionBackground: '#d9775755', selectionInactiveBackground: '#d9775733',
@@ -28,7 +28,7 @@ const THEME = {
   brightBlack: '#6b6862', brightRed: '#f08a75', brightGreen: '#a8c98f', brightYellow: '#ecc28c', brightBlue: '#9dbde6', brightMagenta: '#d6b4e3', brightCyan: '#94cbc4', brightWhite: '#faf9f5',
 };
 
-// ------------------------------------------------------------------ terminály
+// ------------------------------------------------------------------ terminals
 function getTerm(id) {
   let t = terms.get(id);
   if (t) return t;
@@ -39,7 +39,7 @@ function getTerm(id) {
     fontFamily: "'Cascadia Mono', 'Cascadia Code', Consolas, 'Segoe UI Symbol', monospace",
     fontSize, lineHeight: 1.2, cursorBlink: true, cursorStyle: 'bar', cursorWidth: 2, scrollback: 20000, allowProposedApi: true,
     theme: THEME, macOptionIsMeta: true, rightClickSelectsWord: false,
-    // OSC 8 hyperlinky (Claude Code tak posílá odkazy na zdroje) => výchozí prohlížeč
+    // OSC 8 hyperlinks (Claude Code sends source links this way) => default browser
     linkHandler: { activate: (e, uri) => orch.openExternal(uri), allowNonHttpProtocols: true },
   });
   const fit = new FitAddon.FitAddon();
@@ -48,7 +48,7 @@ function getTerm(id) {
   term.unicode.activeVersion = '11';
   term.loadAddon(new WebLinksAddon.WebLinksAddon((e, uri) => orch.openExternal(uri)));
   const inner = document.createElement('div'); inner.className = 'term-inner'; el.appendChild(inner);
-  term.open(inner);   // fit addon měří rodiče => rodič bez paddingu
+  term.open(inner);   // fit addon measures the parent => parent without padding
   t = { term, fit, el, webgl: null, lastTitle: '' };
   terms.set(id, t);
 
@@ -66,10 +66,10 @@ function getTerm(id) {
   });
   term.attachCustomKeyEventHandler((e) => handleKey(e, id, term));
   term.parser.registerOscHandler(52, (data) => osc52(id, data));
-  term.onRender(() => preview.rendered(id));   // náhled sleduje posun terminálu
+  term.onRender(() => preview.rendered(id));   // preview follows terminal scrolling
 
-  // Vkládání: text nechá xterm (bracketed paste); obrázek => PNG soubor => vloží se cesta,
-  // zkopírované soubory (Průzkumník) => vloží se jejich cesty. Capture fáze = dřív než xterm.
+  // Paste: text is left to xterm (bracketed paste); image => PNG file => its path is pasted,
+  // copied files (Explorer) => their paths are pasted. Capture phase = before xterm.
   el.addEventListener('paste', (e) => {
     const cd = e.clipboardData;
     if (!cd) return;
@@ -81,7 +81,7 @@ function getTerm(id) {
       pastePaths(id, term, realPaths);
       return;
     }
-    if (text) return; // obyčejný text => xterm
+    if (text) return; // plain text => xterm
     const img = files.find((f) => f.type.startsWith('image/'))
       || [...cd.items].filter((i) => i.kind === 'file' && i.type.startsWith('image/')).map((i) => i.getAsFile()).find(Boolean);
     if (!img) return;
@@ -92,13 +92,13 @@ function getTerm(id) {
       .then((p) => { if (p) term.paste(p + ' '); else flash(id, tr('Image upload failed')); });
   }, true);
 
-  // pravé tlačítko: s výběrem kopíruje, bez výběru vkládá (jako Windows Terminal)
+  // right click: copies with a selection, pastes without one (like Windows Terminal)
   el.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     if (term.hasSelection()) { copyText(term.getSelection()); term.clearSelection(); }
     else { term.focus(); orch.nativePaste(); }
   });
-  // drag & drop souborů => cesty
+  // drag & drop of files => paths
   el.addEventListener('dragover', (e) => { if (!e.dataTransfer.types.includes('Files')) return; e.preventDefault(); el.classList.add('dragover'); });
   el.addEventListener('dragleave', () => el.classList.remove('dragover'));
   el.addEventListener('drop', (e) => {
@@ -115,7 +115,7 @@ async function pastePaths(id, term, paths) {
   if (out.length) term.paste(out.join(' ') + ' '); else flash(id, tr('File upload failed'));
 }
 
-// krátká zpráva v pravém dolním rohu terminálu
+// short message in the bottom-right corner of the terminal
 function flash(id, text) {
   const t = terms.get(id); if (!t) return;
   let f = t.el.querySelector('.flash');
@@ -132,12 +132,12 @@ async function copyText(text) {
   if (activeId) flash(activeId, ok ? tr('Copied') : tr('Copy failed'));
 }
 
-// OSC 52: program v terminálu (např. Claude ve fullscreen režimu, i přes SSH) zapisuje do schránky.
-// Jen zápis a jen z právě otevřené session; čtení schránky ("?") se záměrně nepodporuje.
+// OSC 52: a program in the terminal (e.g. Claude in fullscreen mode, also over SSH) writes to the clipboard.
+// Write only, and only from the currently open session; reading the clipboard ("?") is intentionally unsupported.
 function osc52(id, data) {
   const b64 = data.slice(data.indexOf(';') + 1);
   if (id === activeId && b64 && b64 !== '?' && b64.length < 4e6) {
-    try { copyText(new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)))); } catch { /* neplatný base64 */ }
+    try { copyText(new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)))); } catch { /* invalid base64 */ }
   }
   return true;
 }
@@ -145,17 +145,17 @@ function osc52(id, data) {
 function handleKey(e, id, term) {
   if (e.type !== 'keydown') return true;
   const k = e.key.toLowerCase();
-  // globální zkratky aplikace
+  // global app shortcuts
   if (appShortcut(e)) return false;
-  // Ctrl+V / Ctrl+Shift+V – xterm klávesu ignoruje, prohlížeč vyvolá 'paste' (obsluha výše)
+  // Ctrl+V / Ctrl+Shift+V – xterm ignores the key, the browser fires 'paste' (handled above)
   if (e.ctrlKey && !e.altKey && k === 'v') return false;
-  // Ctrl+C s výběrem = kopírovat, jinak normálně ^C do procesu; Ctrl+Shift+C vždy kopírovat
+  // Ctrl+C with a selection = copy, otherwise a normal ^C to the process; Ctrl+Shift+C always copies
   if (e.ctrlKey && !e.altKey && k === 'c' && (term.hasSelection() || e.shiftKey)) {
     e.preventDefault();
     if (term.hasSelection()) { copyText(term.getSelection()); term.clearSelection(); }
     return false;
   }
-  // Shift+Enter = nový řádek v promptu Claude (ESC CR jako Alt+Enter)
+  // Shift+Enter = new line in the Claude prompt (ESC CR like Alt+Enter)
   if (e.shiftKey && !e.ctrlKey && !e.altKey && k === 'enter') { e.preventDefault(); orch.write(id, '\x1b\r'); return false; }
   return true;
 }
@@ -189,7 +189,7 @@ function fitActive() {
   try {
     t.fit.fit();
     orch.resize(activeId, t.term.cols, t.term.rows);
-  } catch { /* skryté */ }
+  } catch { /* hidden */ }
 }
 
 function enableWebgl(t) {
@@ -206,14 +206,14 @@ function disableWebgl(t) {
 }
 
 let autoTimer = null;
-// přepnutí na neběžící session ji rovnou obnoví (krátká prodleva: Ctrl+Tab nesmí spustit vše, přes co se jen projde)
+// switching to a non-running session resumes it right away (short delay: Ctrl+Tab must not start everything it merely passes over)
 function autoStart(id, wasActive) {
   clearTimeout(autoTimer);
   if (!orch.autoStart || wasActive || sessions.get(id).running) return;
   autoTimer = setTimeout(() => {
     const s = sessions.get(id);
     if (activeId !== id || !s || s.running) return;
-    const t = terms.get(id); if (t) t.term.reset();      // pryč s hláškou a starým výpisem, Claude historii vykreslí znovu
+    const t = terms.get(id); if (t) t.term.reset();      // drop the message and old output, Claude redraws the history
     orch.start(id);
   }, 350);
 }
@@ -227,10 +227,10 @@ function activate(id, { auto = true } = {}) {
   localStorage.setItem('active', id);
   const t = getTerm(id);
   for (const [tid, x] of terms) x.el.classList.toggle('visible', tid === id);
-  if (prev && prev !== t) disableWebgl(prev);   // WebGL jen pro viditelný terminál (limit kontextů)
+  if (prev && prev !== t) disableWebgl(prev);   // WebGL only for the visible terminal (context limit)
   enableWebgl(t);
   $('#empty').style.display = 'none';
-  requestAnimationFrame(() => { fitActive(); if (!renaming) t.term.focus(); });   // přejmenování nesmí přijít o focus
+  requestAnimationFrame(() => { fitActive(); if (!renaming) t.term.focus(); });   // renaming must not lose focus
   orch.setActive(id);
   renderList();
   preview.show(id);
@@ -246,7 +246,7 @@ function cycle(dir) {
 }
 
 // ------------------------------------------------------------------ sidebar
-function ordered() { return sidebar.visible(); }   // pořadí v sidebaru bez sbalených složek (Ctrl+Tab, Ctrl+1…9)
+function ordered() { return sidebar.visible(); }   // sidebar order without collapsed folders (Ctrl+Tab, Ctrl+1…9)
 
 function ago(ts) {
   const d = Math.max(0, (Date.now() - ts) / 1000);
@@ -262,16 +262,16 @@ function statusOf(s) {
   return s.status || 'idle';
 }
 
-const EXT_LABEL = { codex: 'Codex', antigravity: 'Antigravity', claude: 'Claude', peer: '↔ chat' };   // cizí agenti (subagenti)
-const KIND_LABEL = { codex: 'Codex', agy: 'Antigravity' };   // hlavní agent session jiný než Claude
+const EXT_LABEL = { codex: 'Codex', antigravity: 'Antigravity', claude: 'Claude', peer: '↔ chat' };   // foreign agents (subagents)
+const KIND_LABEL = { codex: 'Codex', agy: 'Antigravity' };   // session main agent other than Claude
 const agentCount = (n) => I18N.agents(n);
-let renaming = false;          // překreslení by smazalo rozepsaný název
-// dokud je stisknuté tlačítko myši, nepřekreslovat: prvek by mezi stiskem a puštěním zmizel a klik by se ztratil
+let renaming = false;          // a redraw would wipe the name being typed
+// while a mouse button is held, don't redraw: the element would vanish between press and release and the click would be lost
 let pressed = false, renderPending = false;
 window.addEventListener('mousedown', () => { pressed = true; }, true);
 function released() { pressed = false; if (renderPending) setTimeout(() => { if (renderPending) renderList(); }, 0); }
 for (const ev of ['mouseup', 'dragend']) window.addEventListener(ev, released, true);
-window.addEventListener('blur', (e) => { if (e.target === window) released(); });   // jen okno, ne ztráta fokusu prvku
+window.addEventListener('blur', (e) => { if (e.target === window) released(); });   // only the window, not an element losing focus
 
 function renderList() {
   if (renaming || sidebar.dragging()) return;
@@ -298,14 +298,14 @@ function renderList() {
     badge.textContent = tr(isShell(s) && s.running ? 'running' : STATUS[st]) + ' · ' + ago(s.updatedAt || s.createdAt);
     row1.appendChild(badge);
     const folder = document.createElement('div'); folder.className = 'folder'; folder.title = s.cwd;
-    const ltr = document.createElement('span'); ltr.textContent = where(s); folder.appendChild(ltr);   // zkracuje se zleva (rtl), text sám zůstává ltr
+    const ltr = document.createElement('span'); ltr.textContent = where(s); folder.appendChild(ltr);   // truncated from the left (rtl), the text itself stays ltr
     const sub = document.createElement('div'); sub.className = 'sub';
-    const title = /^[a-z]:\\.*\.exe$/i.test(s.title || '') ? '' : s.title;  // titulek typu "C:\…\ssh.exe" nic neříká
+    const title = /^[a-z]:\\.*\.exe$/i.test(s.title || '') ? '' : s.title;  // a title like "C:\…\ssh.exe" says nothing
     sub.textContent = (st === 'waiting' && s.message) ? s.message : (title || s.lastPrompt || (s.running ? '' : tr('Enter in terminal = resume')));
     sub.title = s.lastPrompt || '';
     body.append(row1, folder, sub);
     const agents = s.running ? (s.agents || []) : [];
-    if (agents.length && s.id === activeId) {              // otevřená session: agenti jako podúlohy
+    if (agents.length && s.id === activeId) {              // open session: agents as subtasks
       const box = document.createElement('div'); box.className = 'agents';
       for (const a of agents) {
         const r = document.createElement('div'); r.className = 'agent' + (EXT_LABEL[a.type] ? ' ext ' + a.type : '') + (preview.agent() === a.id ? ' sel' : ''); r.dataset.agent = a.id;
@@ -318,7 +318,7 @@ function renderList() {
         box.appendChild(r);
       }
       body.appendChild(box);
-    } else if (agents.length) {                            // ostatní: jen počet
+    } else if (agents.length) {                            // others: count only
       const n = document.createElement('div'); n.className = 'agents-count'; n.textContent = '↳ ' + agentCount(agents.length);
       body.appendChild(n);
     }
@@ -369,7 +369,7 @@ function renderTopbar() {
   const folder = document.createElement('span'); folder.className = 't-folder'; folder.textContent = where(s);
   bar.append(name, status, folder);
 
-  // údaje ze statusline Claude: model · větev | kontext | cena
+  // data from the Claude statusline: model · branch | context | cost
   const st2 = s.stats || {};
   const stats = document.createElement('div'); stats.className = 't-stats';
   const pill = (cls, text, title) => {
@@ -417,7 +417,7 @@ function fmtReset(ts) {
 }
 
 let limits = null;
-// limity účtu: jeden tenký řádek vlevo dole, jen pro agenta otevřené session (Claude / Codex / Antigravity)
+// account limits: one thin line at bottom left, only for the open session's agent (Claude / Codex / Antigravity)
 const limitOwner = (key) => (key.startsWith('codex_') ? 'codex' : key.startsWith('agy_') ? 'agy' : 'claude');
 function renderLimits() {
   const box = $('#limits'); box.textContent = '';
@@ -451,7 +451,7 @@ function limitLabel(key) {
   return key;
 }
 
-// ------------------------------------------------------------------ přepínač modelu
+// ------------------------------------------------------------------ model switcher
 const MODELS = [
   { id: 'claude-fable-5-2', label: 'Fable 5.2', hint: 'most capable' },
   { id: 'claude-opus-5-5', label: 'Opus 5.5', hint: '' },
@@ -497,7 +497,7 @@ function focusTerm() { const t = terms.get(activeId); if (t) t.term.focus(); }
 
 function switchModel(s, modelId) {
   if (!s.running) return;
-  // Ctrl+L vyčistí rozepsaný vstup, pak /model <id>; Enter zvlášť (jinak by ho Claude vzal jako vložený text)
+  // Ctrl+L clears pending input, then /model <id>; Enter separately (otherwise Claude would take it as pasted text)
   orch.write(s.id, '\x0c');
   setTimeout(() => orch.write(s.id, `/model ${modelId}`), 60);
   setTimeout(() => orch.write(s.id, '\r'), 260);
@@ -536,7 +536,7 @@ function renameInline(el, value, save) {
   input.addEventListener('click', (e) => e.stopPropagation());
 }
 
-// ------------------------------------------------------------------ modal "Nová session"
+// ------------------------------------------------------------------ modal "New session"
 let folderList = [];
 let filtered = [];
 let sel = 0;
@@ -566,7 +566,7 @@ async function onKindChange() {
   if (!ssh) { folderList = localFolders; filterFolders(); return; }
   await loadRemoteDirs();
 }
-// nedávné složky zvoleného serveru + složky načtené ze serveru
+// recent folders of the selected server + folders loaded from the server
 function remoteFolders(host) {
   const recent = [...sessions.values()].filter((s) => isRemote(s) && s.host === host).sort((a, b) => b.createdAt - a.createdAt).map((s) => s.cwd);
   const seen = new Set();
@@ -653,9 +653,9 @@ $('#f-create').addEventListener('click', createFromModal);
 $('#btn-new').addEventListener('click', openModal);
 $('#btn-new2').addEventListener('click', openModal);
 
-// zkratky, když fokus není v terminálu
+// shortcuts when focus is not in the terminal
 document.addEventListener('keydown', (e) => {
-  if (!$('#modal').hidden || e.defaultPrevented) return;   // terminál už zkratku zpracoval
+  if (!$('#modal').hidden || e.defaultPrevented) return;   // the terminal already handled the shortcut
   if (e.target && e.target.tagName === 'INPUT') return;
   appShortcut(e);
 });
@@ -678,7 +678,7 @@ document.addEventListener('keydown', (e) => {
 
 new ResizeObserver(() => fitActive()).observe($('#terms'));
 
-// ------------------------------------------------------------------ události z main
+// ------------------------------------------------------------------ events from main
 orch.onData((id, data) => getTerm(id).term.write(data));
 orch.onUpdate((s) => {
   const prev = sessions.get(s.id);
@@ -696,7 +696,7 @@ orch.onRemoved((id) => {
   if (activeId === id) {
     activeId = null;
     const next = ordered()[0] || [...sessions.values()][0];
-    if (next) activate(next.id, { auto: false });        // odebrání session nesmí spustit další
+    if (next) activate(next.id, { auto: false });        // removing a session must not start the next one
   }
   renderList();
 });
@@ -711,7 +711,7 @@ setInterval(renderList, 15000);
   applyStatic();
   const initial = await orch.list();
   await sidebar.load();
-  if (document.readyState === 'loading') await new Promise((r) => document.addEventListener('DOMContentLoaded', r, { once: true }));   // počkat na preview.js
+  if (document.readyState === 'loading') await new Promise((r) => document.addEventListener('DOMContentLoaded', r, { once: true }));   // wait for preview.js
   preview.apply();
   for (const s of initial) {
     sessions.set(s.id, s);
@@ -728,7 +728,7 @@ setInterval(renderList, 15000);
 })();
 
 
-// ------------------------------------------------------------------ nastavení: hlavní agent, subagenti, stav CLI
+// ------------------------------------------------------------------ settings: main agent, subagents, CLI status
 const CLI = [
   { key: 'claude', name: 'Claude Code', login: 'claude', loginHint: 'type /login in Claude' },
   { key: 'codex', name: 'OpenAI Codex', login: 'codex login', loginHint: 'codex login' },
@@ -808,7 +808,7 @@ $('#settings').addEventListener('mousedown', (e) => { if (e.target.id === 'setti
 $('#settings').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); $('#settings').hidden = true; focusTerm(); } });
 
 
-// ------------------------------------------------------------------ aktualizace (nainstalovaná verze z GitHub Releases)
+// ------------------------------------------------------------------ updates (installed version from GitHub Releases)
 function renderUpdate(u) {
   const box = $('#update'); box.textContent = '';
   if (!u) { box.hidden = true; return; }
@@ -856,6 +856,6 @@ function setLanguage(lang) {
 }
 $('#st-lang').addEventListener('change', async (e) => {
   setLanguage(e.target.value);
-  await saveSettings({ lang: e.target.value });   // překreslí i otevřené nastavení
+  await saveSettings({ lang: e.target.value });   // also redraws open settings
 });
 orch.version().then((v) => { $('#st-version').textContent = 'v' + v; });

@@ -1,7 +1,7 @@
 /* global markdownit, texmath, katex, orch, sessions, terms, fitActive, renderTopbar, isShell, $ */
 'use strict';
-// Panel "Náhled": odpovědi Claude z přepisu konverzace vykreslené jako markdown + LaTeX (KaTeX).
-// Text je nedůvěryhodný (výstup modelu): HTML je vypnuté, KaTeX bez trust, obrázky se nenačítají, odkazy jen http(s)/mailto.
+// "Preview" panel: Claude's replies from the conversation transcript rendered as markdown + LaTeX (KaTeX).
+// The text is untrusted (model output): HTML is disabled, KaTeX without trust, images are not loaded, links only http(s)/mailto.
 const preview = (() => {
   const md = markdownit({ html: false, linkify: true, breaks: false, typographer: false })
     .use(texmath, {
@@ -11,8 +11,8 @@ const preview = (() => {
   md.renderer.rules.image = (tokens, i) => `<span class="pv-img">[${I18N.t('image')}: ${md.utils.escapeHtml(tokens[i].content || '')}]</span>`;
 
   let open = localStorage.getItem('previewOpen') === '1';
-  let current = null;      // id zobrazené session
-  let agent = null;        // id agenta, nebo null = hlavní konverzace
+  let current = null;      // id of the displayed session
+  let agent = null;        // agent id, or null = main conversation
   let signature = '';
   let mtime = 0;
   let seq = 0;
@@ -61,17 +61,17 @@ const preview = (() => {
     }
     b.replaceChildren(frag);
     if (!atEnd) b.scrollTop = top;
-    else if (agent) b.scrollTop = b.scrollHeight;                                   // agent: sledovat konec
-    else if (last) b.scrollTop = Math.max(0, last.offsetTop - b.offsetTop - 12);   // začátek poslední odpovědi
+    else if (agent) b.scrollTop = b.scrollHeight;                                   // agent: follow the end
+    else if (last) b.scrollTop = Math.max(0, last.offsetTop - b.offsetTop - 12);   // start of the last reply
     lastAnchor = '';
     requestAnimationFrame(sync);
   }
 
-  // ---------------- posun podle terminálu: text viditelný v terminálu se vyhledá v konverzaci.
-  // Porovnávají se jen písmena a číslice, takže nevadí zalomení řádků ani značky markdownu.
-  let index = '';            // normalizovaný text celé konverzace
+  // ---------------- scroll sync with the terminal: text visible in the terminal is looked up in the conversation.
+  // Only letters and digits are compared, so line wrapping and markdown markup don't matter.
+  let index = '';            // normalized text of the whole conversation
   let segments = [];         // { start, len, el }
-  let hits = new Map();      // řádek -> pozice v indexu (cache)
+  let hits = new Map();      // line -> positions in the index (cache)
   let lastAnchor = '';
   let hover = false;
   const norm = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
@@ -81,7 +81,7 @@ const preview = (() => {
     segments.push({ start: index.length, len: n.length, el });
     index += n + '\u0000';
   }
-  // každý blok nejvyšší úrovně zvlášť => víme, ze kterých řádků zdroje vznikl
+  // each top-level block separately => we know which source lines it came from
   function renderBlocks(root, text) {
     const env = {}, tokens = md.parse(text, env), lines = text.split('\n');
     for (let i = 0; i < tokens.length;) {
@@ -118,14 +118,14 @@ const preview = (() => {
       if (pos.length) found.push({ r, pos, n });
     }
     if (!found.length) return;
-    // kotva: nejdřív řádky, které jsou v konverzaci jen jednou; z nich ten nejblíž horní třetině terminálu
+    // anchor: first lines that occur only once in the conversation; of those, the one closest to the top third of the terminal
     const unique = found.filter((f) => f.pos.length === 1);
     const pool = unique.length ? unique : found;
     const want = rows * 0.3;
     const a = pool.reduce((x, y) => (Math.abs(y.r - want) < Math.abs(x.r - want) ? y : x));
-    const at = a.pos[a.pos.length - 1];        // opakující se text => poslední výskyt
+    const at = a.pos[a.pos.length - 1];        // repeated text => last occurrence
     const key = at + ':' + a.r + ':' + rows;
-    if (key === lastAnchor) return;            // terminál se neposunul => ručně posunutý náhled necháme být
+    if (key === lastAnchor) return;            // terminal didn't scroll => leave a manually scrolled preview alone
     lastAnchor = key;
     const seg = segments.find((s) => at >= s.start && at < s.start + s.len); if (!seg) return;
     const b = body(), br = b.getBoundingClientRect(), er = seg.el.getBoundingClientRect();
@@ -133,14 +133,14 @@ const preview = (() => {
     b.scrollTop = y - b.clientHeight * (a.r / rows);
   }
   let timer = null;
-  function rendered(id) {                      // volá xterm po každém překreslení
+  function rendered(id) {                      // called by xterm after every render
     if (!open || id !== current || timer) return;
     timer = setTimeout(() => { timer = null; sync(); }, 50);
   }
   $('#preview').addEventListener('mouseenter', () => { hover = true; });
   $('#preview').addEventListener('mouseleave', () => { hover = false; });
 
-  // force = načíst i když se soubor nezměnil (přepnutí session, tlačítko, konec odpovědi)
+  // force = load even if the file hasn't changed (session switch, button, end of reply)
   async function load(force) {
     if (!open || !current) return;
     const s = sessions.get(current);
@@ -160,7 +160,7 @@ const preview = (() => {
     if (id !== current) { current = id; fillViews([]); setAgent(null); refreshViews(); }
   }
 
-  // ---------------- výběr: hlavní konverzace / agent
+  // ---------------- selection: main conversation / agent
   const runningAgent = (a) => (sessions.get(current)?.agents || []).find((x) => x.id === a);
   function showState() {
     const el = $('#pv-state');
@@ -190,7 +190,7 @@ const preview = (() => {
     if (id === current) fillViews(list);
   }
   let agentSig = '';
-  function agentsChanged(id) {                 // start / konec agenta v zobrazené session
+  function agentsChanged(id) {                 // agent start / end in the displayed session
     if (id !== current || !open) return;
     const sig = (sessions.get(id)?.agents || []).map((a) => a.id + a.desc).join();
     if (sig === agentSig) return;
@@ -223,7 +223,7 @@ const preview = (() => {
   });
   function focusTerminal() { const t = terms.get(current); if (t) t.term.focus(); }
 
-  // změna šířky
+  // width change
   const saved = Number(localStorage.getItem('previewW'));
   if (saved) document.documentElement.style.setProperty('--preview-w', saved + 'px');
   const sp = $('#pv-split'); let drag = false;
@@ -236,10 +236,10 @@ const preview = (() => {
   });
   window.addEventListener('mouseup', () => { if (drag) { drag = false; sp.classList.remove('drag'); fitActive(); } });
 
-  // lokální session: průběžně podle změny souboru; SSH jen po dokončení odpovědi, při přepnutí a tlačítkem
+  // local session: continuously on file change; SSH only after a reply finishes, on switch and via the button
   setInterval(() => { const s = sessions.get(current); if (open && s && s.running && ['claude', 'codex', 'agy'].includes(s.kind)) load(false); }, 1500);
 
-  // běžící agent přes SSH: jen při otevřeném náhledu, jednou za 5 s
+  // running agent over SSH: only while the preview is open, once every 5 s
   setInterval(() => { if (open && agent && sessions.get(current)?.kind === 'ssh' && runningAgent(agent)) load(true); }, 5000);
 
   return { show, showAgent, agentsChanged, agent: () => agent, toggle, apply, load, isOpen: () => open, rendered, finished: (id) => { if (id === current) load(true); } };
