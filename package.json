@@ -14,8 +14,10 @@
     "postinstall": "node scripts/brand.mjs",
     "brand": "node scripts/brand.mjs",
     "start": "orch.cmd",
-    "dist": "electron-builder --win nsis --publish never",
-    "release": "electron-builder --win nsis --publish always"
+    "dist": "electron-builder --publish never",
+    "dist:win": "electron-builder --win nsis --publish never",
+    "dist:mac": "electron-builder --mac dmg zip --arm64 --publish never",
+    "dist:linux": "electron-builder --linux AppImage --x64 --publish never"
   },
   "dependencies": {
     "@lydell/node-pty": "^1.2.0-beta.18",
@@ -50,7 +52,8 @@
       "src/ext-agent.js",
       "src/relay.js",
       "assets/**",
-      "**/*.node"
+      "**/*.node",
+      "node_modules/@lydell/node-pty-*/prebuilds/**"
     ],
     "npmRebuild": false,
     "win": {
@@ -72,6 +75,45 @@
       "createStartMenuShortcut": true,
       "shortcutName": "Orch",
       "deleteAppDataOnUninstall": false
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "icon": "assets/icon-1024.png",
+      "category": "public.app-category.developer-tools",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "artifactName": "Orch-${version}-mac-${arch}.${ext}"
+    },
+    "dmg": {
+      "title": "Orch ${version}"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon-1024.png",
+      "category": "Development",
+      "synopsis": "One window for Claude Code, Codex and Antigravity sessions",
+      "artifactName": "Orch-${version}-linux-${arch}.${ext}"
     },
     "publish": [
       {

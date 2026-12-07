@@ -21,6 +21,7 @@ module.exports = function mains(ctx) {
   const LABEL = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
   const EXE = { claude: CLAUDE, codex: CODEX, agy: AGY };
   const AGENT_TYPE = { claude: 'claude', codex: 'codex', agy: 'antigravity' };   // subagent name in the main CLI
+  const SH = process.platform === 'win32' ? 'powershell' : 'bash';   // shell of Codex / Antigravity command tools
 
   // ---------------------------------------------------------------- settings
   let config = { main: 'claude', sub: { claude: true, codex: true, agy: true }, peers: false, lang: 'en' };   // messages between sessions: only when enabled
@@ -76,11 +77,14 @@ module.exports = function mains(ctx) {
     + 'give it a complete, self-contained task and say whether it may edit files (default) or must stay read-only. '
     + `Its reply ends with a ${LABEL[e]} thread id; to continue that conversation, run the agent again with the thread id in the task.`;
   const bridgeInstructions = (e) => `You are only a relay to ${LABEL[e]} (another coding agent). Never do the task yourself and never read, search or edit files.
-1. Run exactly this in PowerShell with your command tool, putting the task you received VERBATIM inside the here-string (the closing '@ must start its own line):
+${SH === 'bash' ? `1. Run exactly this with your command tool, putting the task you received VERBATIM between the markers:
+node "${RELAY_FWD}" --engine ${e} --desc "<3-6 word summary of the task>" <<'AGENT_TASK'
+<the task exactly as you received it>
+AGENT_TASK` : `1. Run exactly this in PowerShell with your command tool, putting the task you received VERBATIM inside the here-string (the closing '@ must start its own line):
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 @'
 <the task exactly as you received it>
-'@ | node "${RELAY_FWD}" --engine ${e} --desc "<3-6 word summary of the task>"
+'@ | node "${RELAY_FWD}" --engine ${e} --desc "<3-6 word summary of the task>"`}
 Append --sandbox read-only when the task says read-only, no edits, review, analysis or question. Append --resume <thread id> when the task names a ${LABEL[e]} thread id to continue.
 2. If the output contains AGENT_STILL_RUNNING, run the --wait command it prints and repeat until ${LABEL[e]} finishes. Never give up while it is running.
 3. Return ${LABEL[e]}'s final output verbatim, including the thread id line. Do not summarize or add commentary.`;
@@ -122,7 +126,7 @@ Return the reply verbatim, including the last line naming the session. Do not su
 description = ${JSON.stringify(peerDescription + peerNote(s))}
 model_reasoning_effort = "low"
 developer_instructions = '''
-${peerInstructions('powershell')}
+${peerInstructions(SH)}
 '''
 `, 'utf8');
       args.push('-c', `agents.peer.description=${JSON.stringify(peerDescription + peerNote(s))}`, '-c', `agents.peer.config_file=${JSON.stringify(file.replace(/\\/g, '/'))}`);
@@ -146,7 +150,7 @@ ${peerInstructions('powershell')}
       let cur = null; try { cur = fs.readFileSync(file, 'utf8'); } catch { }
       if (cur !== null && !isOrchFile(cur)) continue;          // do not overwrite a foreign file with the same name
       if (!want.has(e)) { if (cur !== null) try { fs.unlinkSync(file); } catch { } continue; }
-      const body = `---\nname: ${AGENT_TYPE[e] || e}\ndescription: ${JSON.stringify(e === 'peer' ? peerDescription : bridgeDescription(e))}\ntools: [run_command]\nmainAgent: false\nsubagent: true\nmodel: flash\n${ORCH_MARK}\n---\n# System Prompt\n${e === 'peer' ? peerInstructions('powershell') : bridgeInstructions(e)}\nReport the final output to your caller exactly as you received it.\n`;
+      const body = `---\nname: ${AGENT_TYPE[e] || e}\ndescription: ${JSON.stringify(e === 'peer' ? peerDescription : bridgeDescription(e))}\ntools: [run_command]\nmainAgent: false\nsubagent: true\nmodel: flash\n${ORCH_MARK}\n---\n# System Prompt\n${e === 'peer' ? peerInstructions(SH) : bridgeInstructions(e)}\nReport the final output to your caller exactly as you received it.\n`;
       if (cur !== body) { fs.mkdirSync(AGY_AGENTS, { recursive: true }); fs.writeFileSync(file, body, 'utf8'); }
     }
   }

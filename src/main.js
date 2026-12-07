@@ -41,6 +41,22 @@ const sessions = new Map();   // id -> session (persisted fields + runtime)
 const ptys = new Map();       // id -> IPty
 
 // ------------------------------------------------------------------ utility
+const IS_WIN = process.platform === 'win32', IS_MAC = process.platform === 'darwin';
+// macOS / Linux: an app started from the Dock or a launcher gets a minimal PATH (/usr/bin:/bin…), so claude, codex,
+// node etc. installed in ~/.local/bin or Homebrew would not be found. Take PATH from the user's login shell.
+if (!IS_WIN) {
+  let shellPath = '';
+  try {
+    const sh = process.env.SHELL || (IS_MAC ? '/bin/zsh' : '/bin/bash');
+    const out = require('child_process').execFileSync(sh, ['-ilc', 'printf "__ORCH_PATH__%s__ORCH_PATH__" "$PATH"'],
+      { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+    shellPath = (out.match(/__ORCH_PATH__(.*?)__ORCH_PATH__/) || [])[1] || '';
+  } catch { /* keep the inherited PATH */ }
+  const home = os.homedir();
+  const dirs = [shellPath, process.env.PATH || '', path.join(home, '.local', 'bin'), path.join(home, '.npm-global', 'bin'),
+    path.join(home, '.bun', 'bin'), path.join(home, '.claude', 'local'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
+  process.env.PATH = [...new Set(dirs.join(':').split(':').filter(Boolean))].join(':');
+}
 // (where.exe returns paths in the OEM code page => diacritics in the profile path break; search PATH ourselves)
 function which(cmd) {
   for (const dir of (process.env.PATH || '').split(path.delimiter)) {
@@ -50,14 +66,15 @@ function which(cmd) {
   }
   return null;
 }
-const CLAUDE = which('claude.exe') || which('claude') || 'claude.exe';
-const NODE = which('node.exe');
-const SSH = which('ssh.exe') || 'ssh.exe';
-const SCP = which('scp.exe') || 'scp.exe';
+const exe = (name) => which(IS_WIN ? name + '.exe' : name);   // a program from PATH (with .exe on Windows)
+const CLAUDE = exe('claude') || (IS_WIN && which('claude')) || (IS_WIN ? 'claude.exe' : 'claude');
+const NODE = exe('node');
+const SSH = exe('ssh') || (IS_WIN ? 'ssh.exe' : 'ssh');
+const SCP = exe('scp') || (IS_WIN ? 'scp.exe' : 'scp');
 // Third-party agents as Claude subagents (local Claude sessions only): ext-agent.js launches them and reports progress to the hook server
-const CODEX = which('codex.exe') || which('codex.cmd')
-  || [path.join(process.env.LOCALAPPDATA || '', 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe')].find(p => fs.existsSync(p)) || null;
-const AGY = which('agy.exe') || [path.join(process.env.LOCALAPPDATA || '', 'agy', 'bin', 'agy.exe')].find(p => fs.existsSync(p)) || null;
+const CODEX = exe('codex') || (IS_WIN && which('codex.cmd'))
+  || (IS_WIN ? [path.join(process.env.LOCALAPPDATA || '', 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe')].find(p => fs.existsSync(p)) : null) || null;
+const AGY = exe('agy') || (IS_WIN ? [path.join(process.env.LOCALAPPDATA || '', 'agy', 'bin', 'agy.exe')].find(p => fs.existsSync(p)) : null) || null;
 const EXT_AGENT = unpacked(path.join(__dirname, 'ext-agent.js')).replace(/\\/g, '/');
 const AGENT_LOGS = path.join(DATA_DIR, 'agent-logs');
 const CODEX_SESSIONS = path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'sessions');
@@ -688,8 +705,8 @@ function startPty(s, { fresh = false } = {}) {
     ({ file, args } = M.command(s, fresh));
     if (!file) { send('pty:data', s.id, `\r\n\x1b[31m${tr('{cli} CLI is not installed (see ⚙ Settings).', { cli: M.LABEL[s.kind] })}\x1b[0m\r\n`); return; }
   } else if (s.kind === 'shell') {
-    file = process.env.ComSpec || 'cmd.exe';
-    args = [];
+    file = IS_WIN ? (process.env.ComSpec || 'cmd.exe') : (process.env.SHELL || '/bin/bash');
+    args = IS_WIN ? [] : ['-l'];
   } else if (s.kind === 'sshshell') {
     file = SSH;
     // if the folder does not exist, stay in the home folder
@@ -1177,12 +1194,14 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1500, height: 920, minWidth: 700, minHeight: 400, show: !SMOKE,
     backgroundColor: '#262624', title: 'Orch',
-    icon: path.join(__dirname, '..', 'assets', 'icon.ico'),
-    titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#262624', symbolColor: '#c2c0b6', height: 40 },
+    icon: path.join(__dirname, '..', 'assets', IS_WIN ? 'icon.ico' : 'icon.png'),
+    // macOS: the traffic lights sit in the sidebar header; Windows / Linux: window buttons drawn over the top bar
+    ...(IS_MAC ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 14, y: 13 } }
+      : { titleBarStyle: 'hidden', titleBarOverlay: { color: '#262624', symbolColor: '#c2c0b6', height: 40 } }),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false },
   });
-  Menu.setApplicationMenu(null);
+  // macOS needs an application menu: without the Edit menu Cmd+C / Cmd+V do not work and Cmd+Q does not quit
+  Menu.setApplicationMenu(IS_MAC ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]) : null);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   if (process.platform === 'win32') {
     // the taskbar icon follows the AppUserModelID, not the window icon
@@ -1210,8 +1229,10 @@ function createWindow() {
 
 const APP_ID = SMOKE ? 'orch.smoke' : 'orch.claude.sessions';   // the test must not touch the real app's shortcut
 const ICON = unpacked(path.join(__dirname, '..', 'assets', 'icon.ico'));
-app.setAppUserModelId(APP_ID);
-if (process.platform === 'win32') app.setToastActivatorCLSID('{7B0C5E0A-3F4D-4C1B-9A52-6E1D0F8C2B71}');
+if (IS_WIN) {
+  app.setAppUserModelId(APP_ID);
+  app.setToastActivatorCLSID('{7B0C5E0A-3F4D-4C1B-9A52-6E1D0F8C2B71}');
+}
 // installed build: Orch.exe from the installer; development: out/Orch/Orch.exe (scripts/brand.mjs) with its own name and icon
 const PACKAGED = __dirname.includes('app.asar');
 const EXE = PACKAGED ? process.execPath : path.join(__dirname, '..', 'out', 'Orch', 'Orch.exe');
@@ -1242,4 +1263,4 @@ app.whenReady().then(async () => {
   if (SMOKE) require('./smoke')(win, { sessions, ptys, out: SMOKE, token: TOKEN, port: () => hookPort, sshCommand });
 });
 app.on('before-quit', () => { save(); for (const p of ptys.values()) { try { p.kill(); } catch { } } });
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => app.quit());   // also on macOS: closing the window ends the sessions, so quit too

@@ -27,6 +27,23 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
       res.demo = await require('./demo')(win, { sessions, ptys, out });
       throw new Error('demo done');
     }
+    if (process.env.ORCH_SMOKE_PLATFORM) {  // CI on every OS: the app starts, a terminal session runs a command, git worktree works
+      const R = res.platform = { os: process.platform, path: process.env.PATH.split(path.delimiter).slice(0, 6) };
+      const s = await js(`orch.create({ cwd: ${ROOTJ}, kind: 'shell', name: 'ci-shell' }).then(s => { sessions.set(s.id, s); activate(s.id); return s; })`);
+      await sleep(2500);
+      // prints orch-42 while the typed line itself does not contain it
+      ptys.get(s.id).write((process.platform === 'win32' ? 'echo orch-4^2' : 'echo orch-$((6*7))') + '\r');
+      for (let i = 0; i < 40 && !/orch-42/.test(await bufferOf(s.id)); i++) await sleep(250);
+      R.echo = /orch-42/.test(await bufferOf(s.id));
+      R.running = sessions.get(s.id).running;
+      R.platformClass = await js(`document.documentElement.className`);
+      R.shellLabel = await js(`document.querySelector('input[name=kind][value=shell]').nextSibling.textContent`);
+      fs.mkdirSync(out, { recursive: true });
+      win.setSize(1300, 800); win.showInactive(); await sleep(800);
+      fs.writeFileSync(path.join(out, 'platform.png'), (await win.webContents.capturePage()).toPNG());
+      ptys.get(s.id)?.kill();
+      if (!process.env.ORCH_SMOKE_WORKTREE) throw new Error('platform done');
+    }
     if (process.env.ORCH_SMOKE_WORKTREE) {  // git worktree per session (in a throw-away repository)
       const R = res.worktree = {};
       const { execFileSync } = require('child_process');

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as rc from 'rcedit';
 
-if (process.env.CI || process.env.ORCH_SKIP_BRAND) { console.log('brand: skipped (CI)'); process.exit(0); }
+if (process.env.CI || process.env.ORCH_SKIP_BRAND || process.platform !== 'win32') { console.log('brand: skipped (CI or not Windows)'); process.exit(0); }
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'node_modules', 'electron', 'dist');

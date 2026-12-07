@@ -8,6 +8,14 @@ const terms = new Map();      // id -> { term, fit, el, webgl, lastTitle }
 let activeId = null;
 let fontSize = Number(localStorage.getItem('fontSize')) || 14;
 
+const IS_MAC = orch.platform === 'darwin', IS_WIN = orch.platform === 'win32';
+document.documentElement.classList.add('plat-' + orch.platform);
+// app shortcuts use Cmd on macOS (Ctrl stays for the terminal: Ctrl+C = interrupt) and Ctrl elsewhere
+const modKey = (e) => (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey);
+if (!IS_WIN) {               // before the first applyStatic(): the label is a source string
+  const l = document.querySelector('input[name=kind][value=shell]'); if (l) l.nextSibling.textContent = 'Terminal';
+}
+if (IS_MAC) for (const k of document.querySelectorAll('kbd')) k.textContent = k.textContent.replace('Ctrl+Shift+', '⇧⌘').replace(/^Ctrl\+(?!Tab)/, '⌘');
 const isShell = (s) => s.kind === 'shell' || s.kind === 'sshshell';
 const isRemote = (s) => s.kind === 'ssh' || s.kind === 'sshshell';
 
@@ -36,7 +44,7 @@ function getTerm(id) {
   el.className = 'term';
   $('#terms').appendChild(el);
   const term = new Terminal({
-    fontFamily: "'Cascadia Mono', 'Cascadia Code', Consolas, 'Segoe UI Symbol', monospace",
+    fontFamily: "'Cascadia Mono', 'Cascadia Code', Consolas, Menlo, 'SF Mono', 'DejaVu Sans Mono', 'Ubuntu Mono', 'Segoe UI Symbol', monospace",
     fontSize, lineHeight: 1.2, cursorBlink: true, cursorStyle: 'bar', cursorWidth: 2, scrollback: 20000, allowProposedApi: true,
     theme: THEME, macOptionIsMeta: true, rightClickSelectsWord: false,
     // OSC 8 hyperlinks (Claude Code sends source links this way) => default browser
@@ -147,10 +155,15 @@ function handleKey(e, id, term) {
   const k = e.key.toLowerCase();
   // global app shortcuts
   if (appShortcut(e)) return false;
-  // Ctrl+V / Ctrl+Shift+V – xterm ignores the key, the browser fires 'paste' (handled above)
-  if (e.ctrlKey && !e.altKey && k === 'v') return false;
+  // Ctrl+V / Ctrl+Shift+V (Cmd+V on macOS) – xterm ignores the key, the browser fires 'paste' (handled above)
+  if (modKey(e) && !e.altKey && k === 'v') return false;
+  // macOS: Cmd+C copies the selection, Ctrl+C always goes to the process; other Cmd keys are not sent to the terminal
+  if (IS_MAC && e.metaKey) {
+    if (k === 'c') { e.preventDefault(); if (term.hasSelection()) { copyText(term.getSelection()); term.clearSelection(); } }
+    return false;
+  }
   // Ctrl+C with a selection = copy, otherwise a normal ^C to the process; Ctrl+Shift+C always copies
-  if (e.ctrlKey && !e.altKey && k === 'c' && (term.hasSelection() || e.shiftKey)) {
+  if (!IS_MAC && e.ctrlKey && !e.altKey && k === 'c' && (term.hasSelection() || e.shiftKey)) {
     e.preventDefault();
     if (term.hasSelection()) { copyText(term.getSelection()); term.clearSelection(); }
     return false;
@@ -162,17 +175,17 @@ function handleKey(e, id, term) {
 
 function appShortcut(e) {
   const k = e.key.toLowerCase();
-  if (e.ctrlKey && e.shiftKey && k === 't') { e.preventDefault(); openModal(); return true; }
-  if (e.ctrlKey && e.shiftKey && k === 'm') { e.preventDefault(); preview.toggle(); renderTopbar(); return true; }
+  if (modKey(e) && e.shiftKey && k === 't') { e.preventDefault(); openModal(); return true; }
+  if (modKey(e) && e.shiftKey && k === 'm') { e.preventDefault(); preview.toggle(); renderTopbar(); return true; }
   if (e.ctrlKey && k === 'tab') { e.preventDefault(); cycle(e.shiftKey ? -1 : 1); return true; }
-  if (e.ctrlKey && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key) && e.code.startsWith('Digit')) {
+  if (modKey(e) && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key) && e.code.startsWith('Digit')) {
     const list = ordered(); const s = list[Number(e.key) - 1];
     if (s) { e.preventDefault(); activate(s.id); return true; }
   }
   if (k === 'f2' && activeId) { e.preventDefault(); startRename(activeId); return true; }
-  if (e.ctrlKey && (k === '=' || k === '+')) { e.preventDefault(); setFont(fontSize + 1); return true; }
-  if (e.ctrlKey && k === '-') { e.preventDefault(); setFont(fontSize - 1); return true; }
-  if (e.ctrlKey && k === '0') { e.preventDefault(); setFont(14); return true; }
+  if (modKey(e) && (k === '=' || k === '+')) { e.preventDefault(); setFont(fontSize + 1); return true; }
+  if (modKey(e) && k === '-') { e.preventDefault(); setFont(fontSize - 1); return true; }
+  if (modKey(e) && k === '0') { e.preventDefault(); setFont(14); return true; }
   return false;
 }
 
@@ -293,7 +306,7 @@ function renderList() {
     const row1 = document.createElement('div'); row1.className = 'row1';
     const name = document.createElement('span'); name.className = 'name'; name.textContent = s.name;
     row1.appendChild(name);
-    if (s.kind !== 'claude') { const k = document.createElement('span'); k.className = 'kind-shell' + (isRemote(s) ? ' ssh' : '') + (KIND_LABEL[s.kind] ? ' k-' + s.kind : ''); k.textContent = { ssh: 'SSH', sshshell: 'SSH >_', shell: 'CMD', codex: 'Codex', agy: 'AGY' }[s.kind]; row1.appendChild(k); }
+    if (s.kind !== 'claude') { const k = document.createElement('span'); k.className = 'kind-shell' + (isRemote(s) ? ' ssh' : '') + (KIND_LABEL[s.kind] ? ' k-' + s.kind : ''); k.textContent = { ssh: 'SSH', sshshell: 'SSH >_', shell: IS_WIN ? 'CMD' : '>_', codex: 'Codex', agy: 'AGY' }[s.kind]; row1.appendChild(k); }
     const badge = document.createElement('span'); badge.className = 'badge';
     badge.textContent = tr(isShell(s) && s.running ? 'running' : STATUS[st]) + ' · ' + ago(s.updatedAt || s.createdAt);
     row1.appendChild(badge);
@@ -400,7 +413,7 @@ function renderTopbar() {
   }
   if (st2.cost !== null && st2.cost !== undefined) pill('cost', '$' + st2.cost.toFixed(2), tr('Cost of this session (API equivalent)'));
   if (!isShell(s)) {
-    const el = pill('pv-btn' + (preview.isOpen() ? ' on' : ''), tr('Preview'), tr('Replies with markdown and math (Ctrl+Shift+M)'));
+    const el = pill('pv-btn' + (preview.isOpen() ? ' on' : ''), tr('Preview'), tr('Replies with markdown and math (Ctrl+Shift+M)').replace('Ctrl+Shift+', IS_MAC ? '⇧⌘' : 'Ctrl+Shift+'));
     el.classList.add('clickable');
     el.addEventListener('click', () => { preview.toggle(); renderTopbar(); });
   }
@@ -626,7 +639,7 @@ async function createFromModal() {
   const typed = $('#f-filter').value.trim().replace(/^"|"$/g, '');
   const kind = currentKind();
   const remote = isRemote({ kind });
-  const looksLikePath = remote ? /^(~|\/)/.test(typed) && !filtered.some((f) => f.path === typed) : /^[a-z]:\\|^\\\\/i.test(typed);
+  const looksLikePath = remote || !IS_WIN ? /^(~|\/)/.test(typed) && !filtered.some((f) => f.path === typed) : /^[a-z]:\\|^\\\\/i.test(typed);
   const cwd = looksLikePath ? typed : (filtered[sel] && filtered[sel].path);
   if (!cwd) return;
   const host = $('#f-host').value.trim();
@@ -811,7 +824,7 @@ async function saveSettings(patch) {
 }
 async function loginCli(c) {
   const folders = await orch.folders();
-  const cwd = (folders[0] && folders[0].path) || 'C:\\';
+  const cwd = (folders[0] && folders[0].path) || (IS_WIN ? 'C:\\' : '/');
   const s = await orch.create({ cwd, kind: 'shell', name: tr('sign in {name}', { name: c.name }) });
   sessions.set(s.id, s);
   $('#settings').hidden = true;
@@ -835,6 +848,11 @@ function renderUpdate(u) {
     const b = document.createElement('button'); b.className = 'primary'; b.textContent = tr('Restart and update');
     b.title = tr('Orch closes, installs the new version and starts again. Running sessions resume after the restart.');
     b.addEventListener('click', () => { b.disabled = true; b.textContent = tr('Installing…'); orch.installUpdate(); });
+    box.append(t, b);
+  } else if (u.status === 'available') {          // macOS (unsigned app): download manually
+    const t = document.createElement('span'); t.textContent = tr('New version {v} is available', { v: u.version });
+    const b = document.createElement('button'); b.className = 'primary'; b.textContent = tr('Download');
+    b.addEventListener('click', () => orch.openExternal(u.url));
     box.append(t, b);
   } else {
     box.textContent = tr('Downloading new version {v}{pct}…', { v: u.version || '', pct: u.pct ? ` (${u.pct} %)` : '' });

@@ -1,5 +1,6 @@
-# Every push to main is a new release: builds the Windows installer and publishes it as a GitHub Release.
-# Installed copies of Orch find the new release themselves (electron-updater) and offer "Restart and update".
+# Every push to main is a new release: builds Orch for Windows, macOS and Linux and publishes one GitHub Release.
+# Installed copies of Orch find the new release themselves (electron-updater): Windows and Linux offer
+# "Restart and update", macOS (not notarized) offers the download page.
 # Version = major.minor from package.json + the workflow run number (e.g. 0.3.17).
 name: Release
 
@@ -23,8 +24,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    runs-on: windows-latest
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: windows-latest
+            platform: win
+          - os: macos-latest          # Apple Silicon (arm64)
+            platform: mac
+          - os: ubuntu-latest
+            platform: linux
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -34,18 +45,32 @@ jobs:
           cache: npm
 
       - name: Set version
-        id: version
         shell: bash
-        run: |
-          node scripts/set-version.mjs "$GITHUB_RUN_NUMBER"
-          echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+        run: node scripts/set-version.mjs "$GITHUB_RUN_NUMBER"
 
       - name: Install dependencies
         run: npm ci
 
-      # Code signing (Azure Trusted Signing) turns on when the secrets/variables from SIGNING.md are set;
-      # without them the installer is built unsigned.
-      - name: Build installer
+      # the app starts, a terminal session runs a command, git worktrees work (scripts/ci-smoke.mjs)
+      - name: Start-up test
+        shell: bash
+        env:
+          ORCH_CI_OUT: ${{ runner.temp }}/smoke
+        run: |
+          git config --global user.name ci && git config --global user.email ci@localhost
+          if [ "${{ matrix.platform }}" = linux ]; then xvfb-run -a node scripts/ci-smoke.mjs; else node scripts/ci-smoke.mjs; fi
+
+      - name: Start-up test screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-${{ matrix.platform }}
+          path: ${{ runner.temp }}/smoke/*.png
+          if-no-files-found: ignore
+
+      # Windows: code signing (Azure Trusted Signing) turns on when the secrets/variables from SIGNING.md are set;
+      # without them the installer is built unsigned. macOS is ad-hoc signed (no Apple Developer ID), Linux is not signed.
+      - name: Build
         shell: bash
         env:
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
@@ -55,31 +80,72 @@ jobs:
           SIGN_ACCOUNT: ${{ vars.AZURE_SIGN_ACCOUNT }}
           SIGN_PROFILE: ${{ vars.AZURE_SIGN_PROFILE }}
           SIGN_PUBLISHER: ${{ vars.AZURE_SIGN_PUBLISHER }}
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |
-          sign=()
-          if [ -n "$AZURE_CLIENT_SECRET" ] && [ -n "$SIGN_ENDPOINT" ]; then
-            echo "Signing with Azure Trusted Signing"
-            sign=(-c.win.azureSignOptions.endpoint="$SIGN_ENDPOINT"
-                  -c.win.azureSignOptions.codeSigningAccountName="$SIGN_ACCOUNT"
-                  -c.win.azureSignOptions.certificateProfileName="$SIGN_PROFILE"
-                  -c.win.azureSignOptions.publisherName="$SIGN_PUBLISHER")
-          else
-            echo "No signing secrets – building an unsigned installer"
-          fi
-          npx electron-builder --win nsis --publish never "${sign[@]}"
+          case "${{ matrix.platform }}" in
+            win)
+              sign=()
+              if [ -n "$AZURE_CLIENT_SECRET" ] && [ -n "$SIGN_ENDPOINT" ]; then
+                echo "Signing with Azure Trusted Signing"
+                sign=(-c.win.azureSignOptions.endpoint="$SIGN_ENDPOINT"
+                      -c.win.azureSignOptions.codeSigningAccountName="$SIGN_ACCOUNT"
+                      -c.win.azureSignOptions.certificateProfileName="$SIGN_PROFILE"
+                      -c.win.azureSignOptions.publisherName="$SIGN_PUBLISHER")
+              else
+                echo "No signing secrets – building an unsigned installer"
+              fi
+              npx electron-builder --win nsis --publish never "${sign[@]}" ;;
+            mac)   npx electron-builder --mac dmg zip --arm64 --publish never ;;
+            linux) npx electron-builder --linux AppImage --x64 --publish never ;;
+          esac
 
-      # one step creates the release and uploads all files (electron-builder's own publishing
-      # creates the release from several parallel uploads, which GitHub rejects as a duplicate)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.platform }}
+          if-no-files-found: error
+          path: |
+            dist/*.exe
+            dist/*.dmg
+            dist/*.zip
+            dist/*.AppImage
+            dist/*.blockmap
+            dist/latest*.yml
+
+  # one step creates the release and uploads all files (electron-builder's own publishing
+  # creates the release from several parallel uploads, which GitHub rejects as a duplicate)
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: version
+        run: |
+          node scripts/set-version.mjs "$GITHUB_RUN_NUMBER"
+          echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
       - name: Publish release
-        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          gh release create "v$VERSION" \
-            "dist/Orch-Setup-$VERSION.exe" \
-            "dist/Orch-Setup-$VERSION.exe.blockmap" \
-            "dist/latest.yml" \
+          ls -la dist
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION"
+          link() { f=$(cd dist && ls $1 2>/dev/null | head -1); [ -n "$f" ] && echo "[$f]($url/$f)"; }
+          {
+            echo "| | |"
+            echo "|---|---|"
+            echo "| **Windows** | $(link '*.exe') – run it; installed copies update themselves |"
+            echo "| **macOS** (Apple Silicon) | $(link '*.dmg') – not notarized, see [Install on macOS](https://github.com/$GITHUB_REPOSITORY#macos) |"
+            echo "| **Linux** (x64) | $(link '*.AppImage') – \`chmod +x\` and run; updates itself |"
+          } > notes.md
+          gh release create "v$VERSION" dist/* \
             --title "Orch $VERSION" \
-            --notes "Download **Orch-Setup-$VERSION.exe** and run it. Installed copies update themselves." \
+            --notes-file notes.md \
             --target "$GITHUB_SHA"

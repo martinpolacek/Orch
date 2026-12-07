@@ -9,10 +9,14 @@ module.exports = function updater({ app, ipcMain, send, beforeInstall }) {
   if (!__dirname.includes('app.asar') || process.env.ORCH_SMOKE) { ipcMain.handle('update:install', () => { }); return; }
   let autoUpdater;
   try { ({ autoUpdater } = require('electron-updater')); } catch { ipcMain.handle('update:install', () => { }); return; }
-  autoUpdater.autoDownload = true;
-  autoUpdater.autoInstallOnAppQuit = true;
+  // macOS: the app is not signed, and macOS installs updates only for signed apps => just offer the download page
+  const manual = process.platform === 'darwin';
+  autoUpdater.autoDownload = !manual;
+  autoUpdater.autoInstallOnAppQuit = !manual;
   const pub = (s) => { state = s; send('update', s); };
-  autoUpdater.on('update-available', (i) => pub({ status: 'downloading', version: i.version, pct: 0 }));
+  autoUpdater.on('update-available', (i) => pub(manual
+    ? { status: 'available', version: i.version, url: `https://github.com/martinpolacek/Orch/releases/tag/v${i.version}` }
+    : { status: 'downloading', version: i.version, pct: 0 }));
   autoUpdater.on('download-progress', (p) => pub({ status: 'downloading', version: state?.version, pct: Math.round(p.percent || 0) }));
   autoUpdater.on('update-downloaded', (i) => pub({ status: 'ready', version: i.version }));
   autoUpdater.on('error', () => { if (state?.status === 'downloading') pub(null); });   // offline etc. – retried later

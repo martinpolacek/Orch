@@ -89,6 +89,7 @@
     'Choose folder…': 'Vybrat složku…',
     'Browse…': 'Procházet…',
     'Session name (optional)': 'Název session (volitelné)',
+    'Terminal': 'Terminál',
     'New git worktree': 'Nový git worktree',
     'Branch (default: session name)': 'Větev (výchozí: název session)',
     "The session gets its own copy of the repository on a separate branch, so agents working in parallel do not touch each other's files":
@@ -114,7 +115,6 @@
     'recent': 'nedávné',
 
     // terminal notices
-    'Terminal': 'Terminál',
     '{kind} session “{name}” is not running.': '{kind} session „{name}“ neběží.',
     'Terminal “{name}” is not running.': 'Terminál „{name}“ neběží.',
     'Last prompt: {p}': 'Poslední prompt: {p}',
@@ -191,6 +191,8 @@
 
     // updates
     'New version {v} is ready': 'Nová verze {v} je připravená',
+    'New version {v} is available': 'Je dostupná nová verze {v}',
+    'Download': 'Stáhnout',
     'Restart and update': 'Restartovat a aktualizovat',
     'Orch closes, installs the new version and starts again. Running sessions resume after the restart.': 'Orch se zavře, nainstaluje novou verzi a znovu spustí. Běžící session se po startu obnoví.',
     'Installing…': 'Instaluji…',

@@ -2,7 +2,7 @@
 
 ![Orch – one window for all your coding agents](assets/banner.png)
 
-One window for all your **Claude Code**, **OpenAI Codex** and **Google Antigravity** sessions (Windows):
+One window for all your **Claude Code**, **OpenAI Codex** and **Google Antigravity** sessions (Windows, macOS, Linux):
 a sidebar with every session and its state (working / waiting for you / done), folder and name; the terminal
 next to it; and an optional preview of the conversation with rendered markdown and math.
 
@@ -13,18 +13,31 @@ The UI is in English; Czech can be switched on in ⚙ Settings.
 <sub>Screens use demo data.</sub>
 
 ## Install
-Download `Orch-Setup-<version>.exe` from [Releases](https://github.com/martinpolacek/Orch/releases/latest) and run it.
-It installs for the current user only (no administrator rights) and creates desktop and Start menu shortcuts.
+Download from [Releases](https://github.com/martinpolacek/Orch/releases/latest):
 
-The installer is not code-signed yet, so Windows SmartScreen may warn the first time
-("More info" → "Run anyway"). Signing is prepared in the release workflow (see [SIGNING.md](SIGNING.md)).
+### Windows
+`Orch-Setup-<version>.exe` – run it. It installs for the current user only (no administrator rights) and creates
+desktop and Start menu shortcuts. The installer is not code-signed yet, so Windows SmartScreen may warn the first
+time ("More info" → "Run anyway"). Signing is prepared in the release workflow (see [SIGNING.md](SIGNING.md)).
 
-**Updates:** an installed Orch checks for a new version at start and then every 3 hours, downloads it in the
-background and offers **Restart and update** in the bottom left. Running sessions resume after the restart.
-A downloaded update is also installed when you simply close the app.
+### macOS
+`Orch-<version>-mac-arm64.dmg` (Apple Silicon) – open it and drag Orch to Applications. The app is not notarized
+by Apple (that needs a paid developer account), so the first start is blocked: open **System Settings → Privacy &
+Security** and click **Open Anyway** (or run `xattr -dr com.apple.quarantine /Applications/Orch.app` once).
+
+### Linux
+`Orch-<version>-linux-x86_64.AppImage` – `chmod +x Orch-*.AppImage` and run it. Some distributions need `libfuse2`
+for AppImages.
+
+**Updates:** an installed Orch checks for a new version at start and then every 3 hours. On Windows and Linux
+(AppImage) it downloads it in the background and offers **Restart and update** in the bottom left; running sessions
+resume after the restart, and a downloaded update is also installed when you simply close the app. On macOS it
+offers **Download** (macOS installs updates automatically only for notarized apps).
+
+macOS and Linux builds are new and less tested than Windows – please report anything that does not work.
 
 ### Requirements
-- Windows 10/11 x64
+- Windows 10/11 x64, macOS 12+ on Apple Silicon, or Linux x64
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) (`claude`), signed in
 - optional: [OpenAI Codex CLI](https://github.com/openai/codex) (`codex`) and the Antigravity CLI (`agy`)
 - recommended: [Node.js](https://nodejs.org) on `PATH` (runs the hooks and the bridges between agents; without it Orch uses itself)
@@ -33,18 +46,20 @@ A downloaded update is also installed when you simply close the app.
 ## Usage
 | | |
 |---|---|
-| `Ctrl+Shift+T` / **+ New** | new session (Claude, Codex, Antigravity, Claude / terminal over SSH, or CMD) |
+| `Ctrl+Shift+T` / **+ New** | new session (Claude, Codex, Antigravity, Claude / terminal over SSH, or CMD / Terminal) |
 | `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Ctrl+1…9` | switch sessions |
 | `F2` / double-click | rename |
-| `Ctrl+V` | text, **images** (saved as PNG, the path is pasted) and files from Explorer |
+| `Ctrl+V` | text, **images** (saved as PNG, the path is pasted) and files from Explorer / Finder |
 | drag & drop files | pastes their paths |
 | `Ctrl+C` with a selection / right click | copy; right click without a selection pastes |
 | `Shift+Enter` | new line in the prompt |
 | `Ctrl+Shift+M` | conversation preview |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | font size |
 
+On macOS use `Cmd` instead of `Ctrl` for these shortcuts (`Ctrl+C` stays the interrupt in the terminal).
+
 Session states: **waiting for you** (the agent needs a permission or an answer) · **working** · **done** · **ready** ·
-**not running**. When a background session finishes or waits, Windows shows a notification.
+**not running**. When a background session finishes or waits, the system shows a notification.
 Closed sessions stay in the list: **Enter** in their terminal / ▶ resumes the conversation, ↻ starts a new one
 in the same folder. Sessions and folders in the list can be dragged; **+ folder** groups them.
 The bottom left shows the account limits of the agent of the open session.
@@ -87,10 +102,13 @@ installed on the server. Pasted images and files are uploaded with `scp` to `/tm
 **Terminal over SSH** opens a plain shell.
 
 ## How it works
-- Electron + xterm.js + node-pty (ConPTY); every session runs the normal `claude` / `codex` / `agy`.
-- Claude's state comes from hooks (`claude --settings %TEMP%\orch\hooks.json`; the global settings are not changed),
+- Electron + xterm.js + node-pty (ConPTY on Windows); every session runs the normal `claude` / `codex` / `agy`.
+- Claude's state comes from hooks (`claude --settings <temp>/orch/hooks.json`; the global settings are not changed),
   Codex and Antigravity are tracked from terminal signals and their conversation logs on disk.
-- Data: `%APPDATA%\Orch` (sessions, layout, settings, limits); pasted images in `%TEMP%\orch\pastes`.
+- Data: `%APPDATA%\Orch` on Windows, `~/Library/Application Support/Orch` on macOS, `~/.config/Orch` on Linux
+  (sessions, layout, settings, limits); pasted images in `<temp>/orch/pastes`.
+- On macOS and Linux Orch takes `PATH` from your login shell, so CLIs installed in `~/.local/bin`, Homebrew etc.
+  are found even when Orch is started from the Dock or a launcher. The **CMD** session is your login shell there.
 
 ## Security and privacy
 Orch is a local window around the official CLIs. It has no account, no server and no telemetry.
@@ -105,16 +123,16 @@ that changes on every start. Nothing listens on other interfaces.
 **What Orch changes on your machine**
 - Claude Code: nothing global. Hooks, status line and extra agents are passed per session with `--settings` /
   `--agents`; `~/.claude/settings.json` is not touched.
-- Codex: nothing global. Its extra agents are passed per session with `-c agents.*`; their config files live in `%TEMP%\orch`.
+- Codex: nothing global. Its extra agents are passed per session with `-c agents.*`; their config files live in `<temp>/orch`.
 - Antigravity: only accepts agents from files, so Orch writes `~/.gemini/config/agents/orch-claude.md`,
   `orch-codex.md` (and `orch-peer.md` if messaging is on). They are marked as managed by Orch and removed when
   the feature is turned off.
 - Data in `%APPDATA%\Orch`: the session list (names, folders, last prompt, title), layout, settings, last known
-  account limits and logs of subagent runs. Pasted images go to `%TEMP%\orch\pastes`.
+  account limits and logs of subagent runs. Pasted images go to `<temp>/orch/pastes`.
 
 **Agents calling agents.** Subagents run with these permissions: Codex `workspace-write` (or `read-only`),
 Antigravity in its sandbox (read-only: file-writing tools denied), Claude in `auto` permission mode (read-only:
-no Edit/Write). Requests from the Codex / Antigravity sandbox go through a file in `%TEMP%\orch\spool` and are
+no Edit/Write). Requests from the Codex / Antigravity sandbox go through a file in `<temp>/orch/spool` and are
 accepted only with the token of a running Orch session. Messaging between sessions is off by default.
 
 **SSH sessions.** Nothing is installed on the server. The remote hooks use `curl` through a reverse tunnel
