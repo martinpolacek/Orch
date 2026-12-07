@@ -32,7 +32,7 @@ const checks = {
   'not a repo => error': !!(w.notRepo && w.notRepo.error),
   'clean worktree removed': w.removeClean === true && w.cleanGone === true,
   'dirty worktree kept': w.removeDirty === false && w.dirtyStillThere === true,
-  'no renderer errors': !(res.console || []).length,
+  'no renderer errors': !(res.console || []).some((l) => /^error/.test(l)),   // warnings (e.g. a slow task on a CI machine) are fine
 };
 let ok = true;
 for (const [name, pass] of Object.entries(checks)) { console.log(`${pass ? 'ok  ' : 'FAIL'} ${name}`); ok &&= pass; }
