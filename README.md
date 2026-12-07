@@ -71,6 +71,15 @@ When turned on in ⚙, every session gets a `peer` agent: "call agent XY" puts t
 SSH sessions on the same server in the same folder. Stopping the agent interrupts the other session (like Ctrl+C).
 Calls in a circle (A waits for B and B calls A) are refused.
 
+## Git worktrees
+Tick **New git worktree** in the New session dialog and the session runs in its own copy of the repository
+(`<repo>/.worktrees/<branch>`, a new branch from the current commit, or an existing branch if you type its name).
+Several agents can then work on one project in parallel without overwriting each other's files. It works the same
+for Claude, Codex, Antigravity and CMD. The sidebar shows the branch; `.worktrees/` is added to the repository's
+local `.git/info/exclude`, so nothing is committed. Sessions in worktrees of one folder still count as the same
+folder for messaging. When you remove the session, Orch asks whether to delete the worktree folder too
+(the branch and its commits are always kept; a worktree with uncommitted changes is never deleted).
+
 ## SSH
 **Claude over SSH**: host from `~/.ssh/config`, the folder list is loaded from the server. State and status line come
 back through a reverse tunnel (`ssh -R`) – remote hooks send them with `curl` to Orch's local server; nothing is

@@ -105,8 +105,8 @@ const isShell = (s) => s.kind === 'shell' || s.kind === 'sshshell';     // plain
 const isRemote = (s) => s.kind === 'ssh' || s.kind === 'sshshell';
 
 function publicSession(s) {
-  const { id, name, cwd, kind, host, sessionId, createdAt, status, running, lastPrompt, message, title, attention, exitCode, updatedAt, stats } = s;
-  return { id, name, cwd, kind, host, sessionId, createdAt, status, running, lastPrompt, message, title, attention, exitCode, updatedAt, stats,
+  const { id, name, cwd, kind, host, worktree, sessionId, createdAt, status, running, lastPrompt, message, title, attention, exitCode, updatedAt, stats } = s;
+  return { id, name, cwd, kind, host, worktree, sessionId, createdAt, status, running, lastPrompt, message, title, attention, exitCode, updatedAt, stats,
     agents: s.agents ? [...s.agents.values()] : [] };
 }
 function emit(s) { send('session:update', publicSession(s)); }
@@ -114,7 +114,7 @@ function emit(s) { send('session:update', publicSession(s)); }
 // ------------------------------------------------------------------ persistence
 function save() {
   const list = [...sessions.values()].map(s => ({
-    id: s.id, name: s.name, cwd: s.cwd, kind: s.kind, host: s.host, sessionId: s.sessionId,
+    id: s.id, name: s.name, cwd: s.cwd, kind: s.kind, host: s.host, worktree: s.worktree, sessionId: s.sessionId,
     transcriptPath: s.transcriptPath, everPrompted: s.everPrompted, createdAt: s.createdAt, lastPrompt: s.lastPrompt, title: s.title, stats: s.stats,
     extRuns: s.extRuns,
   }));
@@ -471,7 +471,7 @@ const peerWaits = new Map();          // request id -> { from, to }
 const normRemote = (d) => String(d || '~').trim().replace(/\/+$/, '').replace(/^~\//, '~/') || '~';
 const sameFolder = (a, b) => a.id !== b.id && !isShell(a) && !isShell(b) && (isRemote(a) || isRemote(b)
   ? a.kind === 'ssh' && b.kind === 'ssh' && a.host === b.host && normRemote(a.cwd) === normRemote(b.cwd)
-  : path.resolve(a.cwd).toLowerCase() === path.resolve(b.cwd).toLowerCase());
+  : samePath(baseDir(a), baseDir(b)));        // worktrees of one folder count as the same folder
 const peersOf = (s) => [...sessions.values()].filter(x => sameFolder(s, x));
 const KIND_NAME = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity', ssh: 'Claude (SSH)' };
 function findPeer(s, name) {
@@ -807,6 +807,77 @@ function uniqueName(base) {
   return name;
 }
 
+// ------------------------------------------------------------------ git worktrees
+// A session can get its own git worktree (<repo>/.worktrees/<branch>), so several agents can work on one
+// repository in parallel without touching each other's files. The session simply runs in the worktree folder,
+// so it works the same for Claude, Codex, Antigravity and CMD (resume, transcripts and the preview included).
+const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+const baseDir = (s) => (s.worktree && s.worktree.base) || s.cwd;   // the folder the user picked
+function git(cwd, args, timeout = 60000) {
+  return new Promise((resolve, reject) => execFile('git', ['-c', 'safe.directory=*', '-C', cwd, ...args],
+    { windowsHide: true, timeout, maxBuffer: 4e6 }, (err, out, errOut) => {
+      if (!err) return resolve(String(out).trim());
+      const msg = String(errOut || '').trim() || err.message;
+      reject(new Error(msg.split(/\r?\n/).filter(l => l && !/^Preparing worktree/.test(l)).map(l => l.replace(/^(fatal|error): /, ''))
+        .slice(0, 3).join(' ').slice(0, 300)));
+    }));
+}
+async function createWorktree(cwd, wanted) {
+  let top, common, prefix;
+  try {
+    top = path.resolve(await git(cwd, ['rev-parse', '--show-toplevel']));
+    common = path.resolve(cwd, await git(cwd, ['rev-parse', '--git-common-dir']));
+    prefix = await git(cwd, ['rev-parse', '--show-prefix']);        // picked subfolder relative to the repository root
+  } catch (e) {
+    throw new Error(/ENOENT/.test(e.message) ? tr('git is not installed') : tr('{dir} is not a git repository', { dir: cwd }));
+  }
+  // worktrees live next to the main working tree, even when the picked folder is itself a linked worktree
+  const root = path.basename(common).toLowerCase() === '.git' ? path.dirname(common) : top;
+  const branch = String(wanted || '').trim().replace(/[^\w./-]+/g, '-').replace(/\.{2,}/g, '.').replace(/\/{2,}/g, '/')
+    .replace(/^[-./]+|[-./]+$/g, '').replace(/\.lock$/i, '') || 'orch-' + crypto.randomBytes(3).toString('hex');
+  try { await git(top, ['check-ref-format', '--branch', branch]); } catch { throw new Error(tr('"{branch}" is not a valid branch name', { branch })); }
+  const dirName = branch.replace(/\//g, '-');
+  let dir = path.join(root, '.worktrees', dirName), n = 2;
+  while (fs.existsSync(dir)) dir = path.join(root, '.worktrees', `${dirName}-${n++}`);
+  // keep .worktrees/ out of `git status` of the main working tree (local exclude, nothing is committed)
+  try {
+    const ex = path.join(common, 'info', 'exclude');
+    const cur = fs.existsSync(ex) ? fs.readFileSync(ex, 'utf8') : '';
+    if (!/^\/?\.worktrees\/?[ \t]*$/m.test(cur)) {
+      fs.mkdirSync(path.dirname(ex), { recursive: true });
+      fs.appendFileSync(ex, (cur && !cur.endsWith('\n') ? '\n' : '') + '/.worktrees/\n');
+    }
+  } catch { /* not essential */ }
+  let exists = true;
+  try { await git(top, ['rev-parse', '--verify', '--quiet', 'refs/heads/' + branch]); } catch { exists = false; }
+  // an existing branch is checked out as is; otherwise a new branch starts from the current commit of the picked folder
+  await git(top, exists ? ['worktree', 'add', dir, branch] : ['worktree', 'add', '-b', branch, dir, 'HEAD']);
+  const sub = path.resolve(dir, prefix);                                   // same subfolder as the picked one
+  return { base: cwd, path: dir, branch, cwd: fs.existsSync(sub) ? sub : dir };
+}
+// removing a session with its own worktree: ask whether to delete the worktree folder too (the branch is kept)
+async function removeWorktree(s) {
+  const wt = s.worktree;
+  if (!wt || !fs.existsSync(wt.path)) return true;
+  if ([...sessions.values()].some(x => x !== s && x.worktree && samePath(x.worktree.path, wt.path))) return true;
+  const r = SMOKE ? { response: Number(process.env.ORCH_SMOKE_WT_REMOVE || 0) } : await dialog.showMessageBox(win, {
+    type: 'question', noLink: true, defaultId: 0, cancelId: 2,
+    buttons: [tr('Remove session and worktree'), tr('Remove session only'), tr('Cancel')],
+    message: tr('Also delete the worktree of "{name}"?', { name: s.name }),
+    detail: tr('The folder {dir} will be deleted. Branch "{branch}" and its commits are kept. A worktree with uncommitted changes is never deleted.', { dir: wt.path, branch: wt.branch }),
+  });
+  if (r.response === 2) return false;
+  if (r.response === 1) return true;
+  const p = ptys.get(s.id);
+  if (p) { p.kill(); await sleep(800); }
+  try { await git(baseDir(s), ['worktree', 'remove', wt.path]); }
+  catch (e) {
+    if (!SMOKE) await dialog.showMessageBox(win, { type: 'warning', noLink: true, message: tr('The worktree was kept'), detail: e.message });
+    return false;
+  }
+  return true;
+}
+
 // ------------------------------------------------------------------ IPC
 ipcMain.handle('sessions:list', () => [...sessions.values()].map(publicSession));
 ipcMain.handle('limits:get', () => limits);
@@ -825,15 +896,20 @@ ipcMain.handle('layout:set', (_e, v) => {
   fs.renameSync(LAYOUT + '.tmp', LAYOUT);
 });
 
-ipcMain.handle('session:create', (_e, { cwd, name, kind, host }) => {
+ipcMain.handle('session:create', async (_e, { cwd, name, kind, host, worktree }) => {
   const isSsh = kind === 'ssh' || kind === 'sshshell';
-  if (isSsh) { if (!host) throw new Error('Missing host'); cwd = (cwd || '~').trim() || '~'; }
-  else if (!cwd || !fs.existsSync(cwd)) throw new Error('Folder does not exist');
-  const base = isSsh ? `${host.split('.')[0]}:${cwd === '~' ? '~' : path.posix.basename(cwd)}` : (path.basename(cwd) || cwd);
+  if (isSsh) { if (!host) throw new Error(tr('Missing host')); cwd = (cwd || '~').trim() || '~'; }
+  else if (!cwd || !fs.existsSync(cwd)) throw new Error(tr('Folder does not exist'));
+  let wt;
+  if (worktree && !isSsh) {
+    wt = await createWorktree(cwd, worktree.branch || name);
+    cwd = wt.cwd; delete wt.cwd;
+  }
+  const base = isSsh ? `${host.split('.')[0]}:${cwd === '~' ? '~' : path.posix.basename(cwd)}` : wt ? wt.branch : (path.basename(cwd) || cwd);
   const s = {
     id: crypto.randomBytes(4).toString('hex'),
     name: uniqueName((name || '').trim() || base),
-    cwd, kind: isSsh ? kind : ['shell', 'codex', 'agy'].includes(kind) ? kind : 'claude', host: isSsh ? host : undefined,
+    cwd, kind: isSsh ? kind : ['shell', 'codex', 'agy'].includes(kind) ? kind : 'claude', host: isSsh ? host : undefined, worktree: wt,
     sessionId: null, transcriptPath: null, createdAt: Date.now(), updatedAt: Date.now(),
     status: 'stopped', running: false, lastPrompt: '', message: '', title: '', attention: false,
   };
@@ -845,9 +921,12 @@ ipcMain.handle('session:create', (_e, { cwd, name, kind, host }) => {
 
 ipcMain.handle('session:start', (_e, id, opts) => { const s = sessions.get(id); if (s) startPty(s, opts || {}); });
 ipcMain.handle('session:kill', (_e, id) => { const p = ptys.get(id); if (p) p.kill(); });
-ipcMain.handle('session:remove', (_e, id) => {
+ipcMain.handle('session:remove', async (_e, id) => {
+  const s = sessions.get(id); if (!s) return false;
+  if (!(await removeWorktree(s))) return false;
   const p = ptys.get(id); if (p) p.kill();
   sessions.delete(id); send('session:removed', id); saveSoon();
+  return true;
 });
 ipcMain.handle('session:rename', (_e, id, name) => {
   const s = sessions.get(id); if (!s || !name.trim()) return;
@@ -1071,7 +1150,7 @@ ipcMain.handle('paste:native', () => { if (win) win.webContents.paste(); });
 
 ipcMain.handle('folders:candidates', () => {
   const seen = new Set(); const out = [];
-  const recent = [...sessions.values()].filter(s => !isRemote(s)).sort((a, b) => b.createdAt - a.createdAt).map(s => s.cwd);   // local only
+  const recent = [...sessions.values()].filter(s => !isRemote(s)).sort((a, b) => b.createdAt - a.createdAt).map(baseDir);   // local only
   let work = [];
   try {
     work = fs.readdirSync(WORK_ROOT, { withFileTypes: true })

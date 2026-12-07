@@ -299,6 +299,14 @@ function renderList() {
     row1.appendChild(badge);
     const folder = document.createElement('div'); folder.className = 'folder'; folder.title = s.cwd;
     const ltr = document.createElement('span'); ltr.textContent = where(s); folder.appendChild(ltr);   // truncated from the left (rtl), the text itself stays ltr
+    if (s.worktree) {                                     // own worktree: branch badge + the folder the user picked
+      folder.className = 'folder wtline'; folder.title = tr('Git worktree') + ': ' + s.cwd; folder.textContent = '';
+      const w = document.createElement('span'); w.className = 'wt';
+      const wn = document.createElement('span'); wn.textContent = (s.stats && s.stats.branch) || s.worktree.branch; w.appendChild(wn);
+      const pth = document.createElement('span'); pth.className = 'wtpath';
+      const pin = document.createElement('span'); pin.textContent = s.worktree.base; pth.appendChild(pin);
+      folder.append(w, pth);
+    }
     const sub = document.createElement('div'); sub.className = 'sub';
     const title = /^[a-z]:\\.*\.exe$/i.test(s.title || '') ? '' : s.title;  // a title like "C:\…\ssh.exe" says nothing
     sub.textContent = (st === 'waiting' && s.message) ? s.message : (title || s.lastPrompt || (s.running ? '' : tr('Enter in terminal = resume')));
@@ -551,6 +559,7 @@ async function openModal() {
   if (!$('#f-host').value && hosts[0]) $('#f-host').value = hosts[0];
   $('#f-filter').value = '';
   $('#f-name').value = '';
+  $('#f-wt').checked = false; $('#f-branch').value = ''; $('#f-branch').disabled = true; $('#f-error').hidden = true;
   const cfg = await orch.config().catch(() => null);
   (document.querySelector(`input[name=kind][value=${cfg?.main || 'claude'}]`) || document.querySelector('input[name=kind][value=claude]')).checked = true;
   onKindChange();
@@ -562,6 +571,7 @@ async function onKindChange() {
   const ssh = isRemote({ kind: currentKind() });
   $('#f-sshrow').hidden = !ssh;
   $('#f-browse').hidden = ssh;
+  $('#f-wtrow').hidden = ssh;                     // worktrees only for local folders
   $('#f-filter').placeholder = tr(ssh ? 'Remote folder – type to filter, or enter a path (~/project)' : 'Folder – type to filter, or paste a full path');
   if (!ssh) { folderList = localFolders; filterFolders(); return; }
   await loadRemoteDirs();
@@ -621,16 +631,23 @@ async function createFromModal() {
   if (!cwd) return;
   const host = $('#f-host').value.trim();
   if (remote && !host) { $('#f-host').focus(); return; }
+  const worktree = !remote && $('#f-wt').checked ? { branch: $('#f-branch').value.trim() } : null;
+  if (creating) return;
+  creating = true; $('#f-create').disabled = true; $('#f-error').hidden = true;
   try {
-    const s = await orch.create({ cwd, name: $('#f-name').value, kind, host });
+    const s = await orch.create({ cwd, name: $('#f-name').value, kind, host, worktree });
     sessions.set(s.id, s);
     $('#modal').hidden = true;
     activate(s.id);
   } catch (err) {
+    const msg = String(err && err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+    $('#f-error').textContent = msg; $('#f-error').hidden = false;
     $('#f-filter').style.borderColor = '#f85149';
     setTimeout(() => { $('#f-filter').style.borderColor = ''; }, 1200);
-  }
+  } finally { creating = false; $('#f-create').disabled = false; }
 }
+let creating = false;
+$('#f-wt').addEventListener('change', () => { $('#f-branch').disabled = !$('#f-wt').checked; if ($('#f-wt').checked) $('#f-branch').focus(); });
 
 $('#f-filter').addEventListener('input', filterFolders);
 for (const r of document.querySelectorAll('input[name=kind]')) r.addEventListener('change', onKindChange);

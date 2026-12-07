@@ -85,6 +85,11 @@
       <div class="row">
         <input id="f-name" placeholder="Session name (optional)" autocomplete="off" spellcheck="false">
       </div>
+      <div class="row" id="f-wtrow">
+        <label class="f-check" title="The session gets its own copy of the repository on a separate branch, so agents working in parallel do not touch each other's files"><input type="checkbox" id="f-wt"><span>New git worktree</span></label>
+        <input id="f-branch" placeholder="Branch (default: session name)" autocomplete="off" spellcheck="false" disabled>
+      </div>
+      <div id="f-error" hidden></div>
       <div class="row end">
         <span class="hint">↑↓ select · Enter create · Esc cancel</span>
         <button id="f-cancel">Cancel</button>

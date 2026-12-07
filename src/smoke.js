@@ -27,6 +27,41 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
       res.demo = await require('./demo')(win, { sessions, ptys, out });
       throw new Error('demo done');
     }
+    if (process.env.ORCH_SMOKE_WORKTREE) {  // git worktree per session (in a throw-away repository)
+      const R = res.worktree = {};
+      const { execFileSync } = require('child_process');
+      const repo = path.join(out, 'wt-repo'), g = (...a) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8' }).trim();
+      for (const s of [...sessions.values()]) if (s.cwd.startsWith(repo)) await js(`orch.remove(${JSON.stringify(s.id)})`);   // left over from an earlier run
+      fs.rmSync(repo, { recursive: true, force: true }); fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+      g('init', '-q', '-b', 'main'); fs.writeFileSync(path.join(repo, 'src', 'a.txt'), 'a\n');
+      g('add', '.'); g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init');
+      const mk = (o) => js(`orch.create(${JSON.stringify(o)}).then(s => { sessions.set(s.id, s); renderList(); return s; }, e => ({ error: e.message }))`);
+      R.main = await mk({ cwd: repo, kind: 'shell', name: 'wt-main' });
+      R.a = await mk({ cwd: path.join(repo, 'src'), kind: 'shell', name: 'feature A', worktree: { branch: '' } });
+      R.b = await mk({ cwd: repo, kind: 'shell', worktree: { branch: 'fix/login bug' } });
+      R.existing = await mk({ cwd: repo, kind: 'shell', name: 'again', worktree: { branch: 'main' } });     // main is checked out => error
+      R.notRepo = await mk({ cwd: path.dirname(out), kind: 'shell', worktree: { branch: 'x' } });
+      R.status = g('status', '--porcelain'); R.exclude = fs.readFileSync(path.join(repo, '.git', 'info', 'exclude'), 'utf8').split('\n').filter(l => l.includes('worktrees'));
+      R.list = g('worktree', 'list'); R.branches = g('branch', '--list');
+      await sleep(1500);
+      R.badges = await js(`[...document.querySelectorAll('#list .item .wt')].map(e => e.textContent + ' | ' + e.title)`);
+      win.setSize(1300, 800); win.showInactive(); await sleep(800);
+      await js(`openModal()`); await sleep(600); await js(`(() => { const c = document.querySelector('#f-wt'); c.checked = true; c.dispatchEvent(new Event('change')); })()`);
+      await sleep(500);
+      fs.writeFileSync(path.join(out, 'worktree-dialog.png'), (await win.webContents.capturePage()).toPNG());
+      await js(`closeModal(); document.querySelector('#list').scrollTop = 1e6`); await sleep(400);
+      fs.writeFileSync(path.join(out, 'worktree-sidebar.png'), (await win.webContents.capturePage()).toPNG());
+      const invoke = (ch, ...a) => js(`orch.${ch}(${a.map(x => JSON.stringify(x)).join(',')})`);
+      // dirty worktree: is kept (and the session stays); clean one: deleted, branch kept
+      fs.writeFileSync(path.join(R.b.worktree.path, 'new.txt'), 'x');
+      for (const id of [R.a.id, R.b.id]) { const p = ptys.get(id); if (p) p.kill(); }
+      await sleep(1000);
+      R.removeDirty = await invoke('remove', R.b.id); R.dirtyStillThere = fs.existsSync(R.b.worktree.path);
+      R.removeClean = await invoke('remove', R.a.id); R.cleanGone = !fs.existsSync(R.a.worktree.path);
+      R.branchesAfter = g('branch', '--list'); R.listAfter = g('worktree', 'list');
+      R.sessionsLeft = [...sessions.values()].map(s => s.name);
+      throw new Error('worktree done');
+    }
     if (process.env.ORCH_SMOKE_LANG) {      // language: English by default, switch to Czech and back (without starting agents)
       const R = res.lang = {};
       win.setSize(1300, 800); win.showInactive(); await sleep(800);
