@@ -95,6 +95,14 @@ local `.git/info/exclude`, so nothing is committed. Sessions in worktrees of one
 folder for messaging. When you remove the session, Orch asks whether to delete the worktree folder too
 (the branch and its commits are always kept; a worktree with uncommitted changes is never deleted).
 
+## Conversation history
+The clock button in the sidebar (`Ctrl+Shift+H`) lists every past Claude Code, Codex and Antigravity conversation
+on this computer, newest first, with its title, folder and prompts. Search across titles, prompts and folders, filter
+by agent or by the folder of the open session, and **Resume** a conversation as a new session (or open it if it is
+already in Orch). **Fork** (Claude) starts a new conversation that carries the whole history of the old one, so you can
+try a different direction without touching the original. Orch only reads the CLIs' own conversation files; the
+extracted titles and prompts are cached in Orch's data folder.
+
 ## Commit, push and pull requests
 Click the branch in the top bar to open the **Git** panel for the session's folder: the changed files with their
 diff, a commit message, **Commit**, **Commit and push**, **Push** and **Pull request…** (title, description, base
@@ -136,8 +144,10 @@ that changes on every start. Nothing listens on other interfaces.
 - Antigravity: only accepts agents from files, so Orch writes `~/.gemini/config/agents/orch-claude.md`,
   `orch-codex.md` (and `orch-peer.md` if messaging is on). They are marked as managed by Orch and removed when
   the feature is turned off.
-- Data in `%APPDATA%\Orch`: the session list (names, folders, last prompt, title), layout, settings, last known
-  account limits and logs of subagent runs. Pasted images go to `<temp>/orch/pastes`.
+- Data in Orch's data folder (`%APPDATA%\Orch`, `~/Library/Application Support/Orch`, `~/.config/Orch`): the
+  session list (names, folders, last prompt, title), layout, settings, last known account limits, logs of subagent
+  runs and, once you open History, an index of conversation titles and prompts read from the CLIs' own conversation
+  files (it never leaves the computer). Pasted images go to `<temp>/orch/pastes`.
 
 **Agents calling agents.** Subagents run with these permissions: Codex `workspace-write` (or `read-only`),
 Antigravity in its sandbox (read-only: file-writing tools denied), Claude in `auto` permission mode (read-only:

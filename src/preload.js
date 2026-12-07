@@ -38,6 +38,10 @@ contextBridge.exposeInMainWorld('orch', {
   version: () => ipcRenderer.invoke('app:version'),
   update: () => ipcRenderer.invoke('update:get'),
   installUpdate: () => ipcRenderer.invoke('update:install'),
+  history: {
+    list: () => ipcRenderer.invoke('history:list'),
+    open: (entry, opts) => ipcRenderer.invoke('history:open', entry, opts),
+  },
   git: {
     status: (id) => ipcRenderer.invoke('git:status', id),
     diff: (id, file, untracked) => ipcRenderer.invoke('git:diff', id, file, untracked),

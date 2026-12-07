@@ -718,11 +718,12 @@ function startPty(s, { fresh = false } = {}) {
     file = CLAUDE;
     args = ['--settings', HOOKS_FILE];
     const canResume = !fresh && s.sessionId && s.transcriptPath && fs.existsSync(s.transcriptPath);
-    if (canResume) args.push('--resume', s.sessionId);
+    if (canResume) args.push('--resume', s.sessionId, ...(s.forkOnce ? ['--fork-session'] : []));   // fork: a new conversation from this one
     else {
       s.sessionId = s.sessionId && !s.transcriptPath ? s.sessionId : crypto.randomUUID();
       args.push('--session-id', s.sessionId);
     }
+    delete s.forkOnce;
     const agentsJson = extAgentsJson(s);
     if (agentsJson) args.push('--agents', agentsJson);
     if (SMOKE && process.env.ORCH_SMOKE_CLAUDE_ARGS) args.push(...process.env.ORCH_SMOKE_CLAUDE_ARGS.split(' '));
@@ -827,6 +828,29 @@ function uniqueName(base) {
 
 // ------------------------------------------------------------------ Git panel (commit, push, pull request)
 require('./gitpanel')({ ipcMain, sessions, isRemote, sshExec, shq, remoteDir, GH: exe('gh') });
+
+// ------------------------------------------------------------------ conversation history (search, resume, fork)
+require('./history')({ ipcMain, DATA_DIR, CODEX_SESSIONS, sessions, onOpen: openFromHistory });
+function openFromHistory(e, { fork }) {
+  const kind = { claude: 'claude', codex: 'codex', agy: 'agy' }[e && e.agent];
+  if (!kind || !/^[\w-]{8,80}$/.test(String(e.sessionId || '')) || !e.file || !fs.existsSync(e.file)) throw new Error(tr('This conversation no longer exists.'));
+  if (fork && kind !== 'claude') throw new Error(tr('Only Claude conversations can be forked.'));
+  const open = [...sessions.values()].find(x => x.sessionId === e.sessionId);
+  if (open && !fork) { if (!open.running) startPty(open, {}); return publicSession(open); }
+  if (!e.cwd) throw new Error(tr('The folder of this conversation is not known, so it cannot be resumed here.'));
+  if (!fs.existsSync(e.cwd)) throw new Error(tr('The folder of this conversation no longer exists: {dir}', { dir: e.cwd }));
+  const title = String(e.title || '').replace(/\s+/g, ' ').trim();
+  const short = title.length > 40 ? title.slice(0, 38).trim() + '…' : title || path.basename(e.cwd);
+  const s = {
+    id: crypto.randomBytes(4).toString('hex'), name: uniqueName((fork ? tr('fork') + ': ' : '') + short), cwd: e.cwd, kind,
+    sessionId: e.sessionId, transcriptPath: e.file, everPrompted: true, createdAt: Date.now(), updatedAt: Date.now(),
+    status: 'stopped', running: false, lastPrompt: '', message: '', title: '', attention: false, forkOnce: !!fork,
+  };
+  sessions.set(s.id, s);
+  emit(s);
+  startPty(s, {});
+  return publicSession(s);
+}
 
 // ------------------------------------------------------------------ git worktrees
 // A session can get its own git worktree (<repo>/.worktrees/<branch>), so several agents can work on one

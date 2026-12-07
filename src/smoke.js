@@ -44,6 +44,27 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
       ptys.get(s.id)?.kill();
       if (!process.env.ORCH_SMOKE_WORKTREE) throw new Error('platform done');
     }
+    if (process.env.ORCH_SMOKE_HISTORY) {   // history: index of the real conversations (read only), search, detail; nothing is resumed
+      const R = res.history = {};
+      win.setSize(1300, 800); win.showInactive();
+      let t = Date.now();
+      await js(`openHistory()`);
+      for (let i = 0; i < 600 && await js(`hiLoading`); i++) await sleep(200);
+      R.firstMs = Date.now() - t;
+      R.total = await js(`hiAll.length`);
+      R.byAgent = await js(`hiAll.reduce((m, e) => (m[e.agent] = (m[e.agent] || 0) + 1, m), {})`);
+      R.noCwd = await js(`hiAll.filter(e => !e.cwd).length`);
+      R.sample = await js(`hiAll.slice(0, 3).map(e => ({ agent: e.agent, title: e.title.slice(0, 60), cwd: e.cwd, count: e.count, prompts: e.prompts.length }))`);
+      fs.writeFileSync(path.join(out, 'history.png'), (await win.webContents.capturePage()).toPNG());
+      const word = process.env.ORCH_SMOKE_HISTORY_Q || 'orch';
+      await js(`(() => { const q = document.querySelector('#hi-q'); q.value = ${JSON.stringify(word)}; q.dispatchEvent(new Event('input')); })()`); await sleep(400);
+      R.search = await js(`({ shown: hiShown.length, count: document.querySelector('#hi-count').textContent, marks: document.querySelectorAll('#hi-list mark').length, fork: !document.querySelector('#hi-fork').disabled })`);
+      fs.writeFileSync(path.join(out, 'history-search.png'), (await win.webContents.capturePage()).toPNG());
+      await js(`closeHistory()`);
+      t = Date.now(); await js(`orch.history.list()`); R.cachedMs = Date.now() - t;
+      R.missingFolder = await js(`orch.history.open({ agent: 'claude', sessionId: 'abcdef12-0000', file: ${JSON.stringify(__filename)}, cwd: 'C:/does/not/exist', title: 'x' }, {}).then(() => 'opened', e => e.message)`);
+      throw new Error('history done');
+    }
     if (process.env.ORCH_SMOKE_GIT) {       // Git panel: status, diff, commit and push (throw-away repository + local bare "remote")
       const R = res.git = {};
       const { execFileSync } = require('child_process');

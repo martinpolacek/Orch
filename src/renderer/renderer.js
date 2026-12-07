@@ -176,6 +176,7 @@ function handleKey(e, id, term) {
 function appShortcut(e) {
   const k = e.key.toLowerCase();
   if (modKey(e) && e.shiftKey && k === 't') { e.preventDefault(); openModal(); return true; }
+  if (modKey(e) && e.shiftKey && k === 'h') { e.preventDefault(); openHistory(); return true; }
   if (modKey(e) && e.shiftKey && k === 'm') { e.preventDefault(); preview.toggle(); renderTopbar(); return true; }
   if (e.ctrlKey && k === 'tab') { e.preventDefault(); cycle(e.shiftKey ? -1 : 1); return true; }
   if (modKey(e) && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key) && e.code.startsWith('Digit')) {
@@ -841,6 +842,119 @@ $('#settings').addEventListener('mousedown', (e) => { if (e.target.id === 'setti
 $('#settings').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); $('#settings').hidden = true; focusTerm(); } });
 
 
+// ------------------------------------------------------------------ conversation history (search, resume, fork)
+// every past Claude / Codex / Antigravity conversation on this computer (src/history.js)
+const AGENT_NAME = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
+let hiAll = [], hiShown = [], hiSel = 0, hiLoading = false;
+async function openHistory() {
+  $('#history').hidden = false;
+  $('#hi-q').value = '';
+  $('#hi-q').focus();
+  hiLoading = true; drawHistory();
+  try { hiAll = await orch.history.list(); } catch { hiAll = []; }
+  hiLoading = false; filterHistory();
+}
+function closeHistory() { $('#history').hidden = true; focusTerm(); }
+function hiAgent() { return document.querySelector('input[name=hi-agent]:checked').value; }
+function filterHistory() {
+  const words = $('#hi-q').value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const agent = hiAgent();
+  const act = activeId && sessions.get(activeId);
+  const here = $('#hi-here').checked && act && !isRemote(act) ? ((act.worktree && act.worktree.base) || act.cwd).toLowerCase() : null;
+  hiShown = hiAll.filter((e) => {
+    if (agent && e.agent !== agent) return false;
+    if (here && e.cwd.toLowerCase() !== here) return false;
+    if (!words.length) return true;
+    const hay = (e.title + '\n' + e.cwd + '\n' + e.prompts.join('\n')).toLowerCase();
+    return words.every((w) => hay.includes(w));
+  });
+  hiSel = 0; drawHistory();
+}
+function snippet(e, words) {          // the first prompt that contains the search words, around the match
+  if (!words.length) return '';
+  const p = e.prompts.find((x) => words.every((w) => x.toLowerCase().includes(w))) || e.prompts.find((x) => x.toLowerCase().includes(words[0]));
+  if (!p) return '';
+  const i = Math.max(0, p.toLowerCase().indexOf(words[0]) - 40);
+  return (i ? '…' : '') + p.slice(i, i + 160).replace(/\s+/g, ' ');
+}
+function markText(el, text, words) {   // text with the search words highlighted (DOM nodes, no HTML strings)
+  const low = text.toLowerCase(); let pos = 0;
+  while (pos < text.length) {
+    let best = -1, len = 0;
+    for (const w of words) { const k = low.indexOf(w, pos); if (k >= 0 && (best < 0 || k < best)) { best = k; len = w.length; } }
+    if (best < 0) { el.append(text.slice(pos)); break; }
+    el.append(text.slice(pos, best));
+    const m = document.createElement('mark'); m.textContent = text.slice(best, best + len); el.append(m);
+    pos = best + len;
+  }
+}
+function drawHistory() {
+  const list = $('#hi-list'); list.textContent = '';
+  $('#hi-count').textContent = hiLoading ? tr('loading…') : tr('{n} of {total}', { n: hiShown.length, total: hiAll.length });
+  if (hiLoading) { const d = document.createElement('div'); d.className = 'hi-empty'; d.textContent = tr('Reading conversations… (the first time can take a while)'); list.appendChild(d); drawHiDetail(); return; }
+  if (!hiShown.length) { const d = document.createElement('div'); d.className = 'hi-empty'; d.textContent = tr('No conversations found.'); list.appendChild(d); }
+  const words = $('#hi-q').value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  hiShown.slice(0, 300).forEach((e, i) => {
+    const row = document.createElement('div'); row.className = 'hi-item' + (i === hiSel ? ' sel' : '');
+    const t = document.createElement('div'); t.className = 'hi-title'; markText(t, e.title, words);
+    const meta = document.createElement('div'); meta.className = 'hi-meta';
+    const k = document.createElement('span'); k.className = 'hi-agent a-' + e.agent; k.textContent = AGENT_NAME[e.agent];
+    const f = document.createElement('span'); f.className = 'hi-folder'; const fi = document.createElement('span'); fi.textContent = e.cwd || '?'; f.appendChild(fi);
+    const w = document.createElement('span'); w.className = 'hi-when'; w.textContent = ago(e.updated) + ' · ' + tr('{n} prompts', { n: e.count });
+    meta.append(k, f, w);
+    if (e.orchId) { const o = document.createElement('span'); o.className = 'hi-open'; o.textContent = tr('in Orch'); meta.appendChild(o); }
+    row.append(t, meta);
+    const sn = snippet(e, words);
+    if (sn) { const s = document.createElement('div'); s.className = 'hi-snip'; markText(s, sn, words); row.appendChild(s); }
+    row.addEventListener('click', () => { hiSel = i; drawHistory(); });
+    row.addEventListener('dblclick', () => { hiSel = i; openHistoryEntry(false); });
+    list.appendChild(row);
+  });
+  const cur = list.children[hiSel]; if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
+  drawHiDetail();
+}
+function drawHiDetail() {
+  const box = $('#hi-detail'); box.textContent = '';
+  const e = hiShown[hiSel];
+  $('#hi-open').disabled = !e; $('#hi-fork').disabled = !e || e.agent !== 'claude';
+  $('#hi-open').textContent = e && e.orchId ? tr('Open') : tr('Resume');
+  if (!e) return;
+  const h = document.createElement('div'); h.className = 'hi-dtitle'; h.textContent = e.title;
+  const info = document.createElement('div'); info.className = 'hi-dinfo';
+  const fmt = (t) => (t ? new Date(t).toLocaleString(I18N.lang() === 'cs' ? 'cs-CZ' : 'en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : '?');
+  info.textContent = [AGENT_NAME[e.agent], e.cwd, e.branch ? tr('branch {b}', { b: e.branch }) : '', tr('started {t}', { t: fmt(e.started) }), tr('last activity {t}', { t: fmt(e.updated) })].filter(Boolean).join('  ·  ');
+  box.append(h, info);
+  const words = $('#hi-q').value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  for (const p of e.prompts) {
+    const d = document.createElement('div'); d.className = 'hi-prompt'; markText(d, p.length > 600 ? p.slice(0, 600) + '…' : p, words);
+    box.appendChild(d);
+  }
+  if (e.count > e.prompts.length) { const m = document.createElement('div'); m.className = 'hi-empty'; m.textContent = tr('…and {n} more', { n: e.count - e.prompts.length }); box.appendChild(m); }
+}
+async function openHistoryEntry(fork) {
+  const e = hiShown[hiSel]; if (!e) return;
+  if (!fork && e.orchId && sessions.has(e.orchId)) { closeHistory(); activate(e.orchId); if (!sessions.get(e.orchId).running) orch.start(e.orchId); return; }
+  try {
+    const s = await orch.history.open(e, { fork });
+    sessions.set(s.id, s); closeHistory(); activate(s.id);
+  } catch (err) {
+    $('#hi-count').textContent = String(err && err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+  }
+}
+$('#btn-history').addEventListener('click', openHistory);
+$('#hi-q').addEventListener('input', filterHistory);
+$('#hi-here').addEventListener('change', filterHistory);
+for (const r of document.querySelectorAll('input[name=hi-agent]')) r.addEventListener('change', filterHistory);
+$('#hi-open').addEventListener('click', () => openHistoryEntry(false));
+$('#hi-fork').addEventListener('click', () => openHistoryEntry(true));
+$('#history').addEventListener('mousedown', (e) => { if (e.target.id === 'history') closeHistory(); });
+$('#history').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { e.preventDefault(); closeHistory(); }
+  else if (e.key === 'ArrowDown') { e.preventDefault(); hiSel = Math.min(Math.min(hiShown.length, 300) - 1, hiSel + 1); drawHistory(); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); hiSel = Math.max(0, hiSel - 1); drawHistory(); }
+  else if (e.key === 'Enter') { e.preventDefault(); openHistoryEntry(false); }
+});
+
 // ------------------------------------------------------------------ Git panel (status, diff, commit, push, pull request)
 // opened from the branch in the top bar; works for local sessions and over SSH (src/gitpanel.js)
 let gitId = null, gitSt = null, gitBusy = false, gitDiffPath = null;
@@ -998,7 +1112,7 @@ orch.update().then((u) => { updateState = u; renderUpdate(u); });
 // ------------------------------------------------------------------ language (English by default, Czech in Settings)
 // static texts in index.html are English; the original is remembered so switching back works
 function applyStatic() {
-  const skip = '#list, #topbar, #st-list, #f-list, #counts, #limits, #update, #pv-body, #terms .term, #model-menu, #git-head, #git-files, #git-diff, #git-note';
+  const skip = '#list, #topbar, #st-list, #f-list, #counts, #limits, #update, #pv-body, #terms .term, #model-menu, #git-head, #git-files, #git-diff, #git-note, #hi-count, #hi-list, #hi-detail';
   for (const el of document.body.querySelectorAll('*')) {
     if (el.closest(skip)) continue;
     for (const a of ['title', 'placeholder']) {
