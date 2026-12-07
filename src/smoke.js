@@ -44,6 +44,41 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
       ptys.get(s.id)?.kill();
       if (!process.env.ORCH_SMOKE_WORKTREE) throw new Error('platform done');
     }
+    if (process.env.ORCH_SMOKE_GIT) {       // Git panel: status, diff, commit and push (throw-away repository + local bare "remote")
+      const R = res.git = {};
+      const { execFileSync } = require('child_process');
+      const repo = path.join(out, 'git-repo'), remote = path.join(out, 'git-remote.git');
+      const g = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' }).trim();
+      for (const d of [repo, remote]) fs.rmSync(d, { recursive: true, force: true });
+      fs.mkdirSync(repo, { recursive: true });
+      execFileSync('git', ['init', '-q', '--bare', remote]);
+      g('init', '-q', '-b', 'main'); fs.writeFileSync(path.join(repo, 'app.js'), 'const a = 1;\nconsole.log(a);\n');
+      g('add', '.'); g('commit', '-qm', 'Initial commit'); g('remote', 'add', 'origin', remote); g('push', '-q', '-u', 'origin', 'main');
+      fs.writeFileSync(path.join(repo, 'app.js'), 'const a = 2;\nconsole.log(a * 21);\n'); fs.writeFileSync(path.join(repo, 'notes.md'), '# Notes\n');
+      win.setSize(1300, 800); win.showInactive();
+      const s = await js(`orch.create({ cwd: ${JSON.stringify(repo)}, kind: 'shell', name: 'git-test' }).then(s => { sessions.set(s.id, s); activate(s.id); return s; })`);
+      for (let i = 0; i < 20 && !(sessions.get(s.id).stats || {}).branch; i++) await sleep(300);
+      await sleep(500);
+      R.pill = await js(`document.querySelector('#topbar .pill.branch')?.textContent`);
+      await js(`document.querySelector('#topbar .pill.branch').click()`);
+      for (let i = 0; i < 30 && !(await js(`document.querySelectorAll('#git-files .git-file').length`)); i++) await sleep(300);
+      R.head = await js(`document.querySelector('#git-head').innerText`);
+      R.files = await js(`[...document.querySelectorAll('#git-files .git-file')].map(e => e.innerText.replace(/\\s+/g, ' '))`);
+      await js(`document.querySelector('#git-files .git-file').click()`); await sleep(1200);
+      R.diff = await js(`[...document.querySelectorAll('#git-diff .d-add, #git-diff .d-del')].map(e => e.textContent)`);
+      await js(`document.querySelector('#git-msg').value = 'Answer is 42'`);
+      fs.writeFileSync(path.join(out, 'git-panel.png'), (await win.webContents.capturePage()).toPNG());
+      R.buttons = await js(`Object.fromEntries(['#git-commit', '#git-commit-push', '#git-push', '#git-pr-open'].map(q => [q, !document.querySelector(q).disabled]))`);
+      await js(`document.querySelector('#git-commit-push').click()`);
+      for (let i = 0; i < 40 && !(await js(`!document.querySelector('#git-note').hidden && !document.querySelector('#git-commit-push').disabled`)); i++) await sleep(300);
+      await sleep(800);
+      R.note = await js(`document.querySelector('#git-note').innerText`);
+      R.after = await js(`({ head: document.querySelector('#git-head').innerText, files: document.querySelector('#git-files').innerText })`);
+      R.remoteLog = execFileSync('git', ['--git-dir', remote, 'log', '-1', '--format=%s', 'main'], { encoding: 'utf8' }).trim();
+      fs.writeFileSync(path.join(out, 'git-done.png'), (await win.webContents.capturePage()).toPNG());
+      ptys.get(s.id)?.kill();
+      throw new Error('git done');
+    }
     if (process.env.ORCH_SMOKE_WORKTREE) {  // git worktree per session (in a throw-away repository)
       const R = res.worktree = {};
       const { execFileSync } = require('child_process');

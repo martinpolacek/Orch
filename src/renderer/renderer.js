@@ -406,7 +406,10 @@ function renderTopbar() {
       el.addEventListener('click', (e) => { e.stopPropagation(); openModelMenu(el, s); });
     }
   }
-  if (st2.branch) pill('branch', st2.branch, tr('Git branch'));
+  if (st2.branch) {                                       // click = Git panel (commit, push, pull request)
+    const el = pill('branch clickable', st2.branch, tr('Git branch – click to commit, push or open a pull request'));
+    el.addEventListener('click', () => openGit(s.id));
+  }
   if (st2.ctx !== null && st2.ctx !== undefined) {
     const el = pill('ctx', '', tr('Context window usage: {pct} %', { pct: Math.round(st2.ctx) }));
     el.append(meter(st2.ctx), document.createTextNode(`ctx ${Math.round(st2.ctx)}%`));
@@ -838,6 +841,136 @@ $('#settings').addEventListener('mousedown', (e) => { if (e.target.id === 'setti
 $('#settings').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); $('#settings').hidden = true; focusTerm(); } });
 
 
+// ------------------------------------------------------------------ Git panel (status, diff, commit, push, pull request)
+// opened from the branch in the top bar; works for local sessions and over SSH (src/gitpanel.js)
+let gitId = null, gitSt = null, gitBusy = false, gitDiffPath = null;
+async function openGit(id) {
+  gitId = id; gitSt = null; gitDiffPath = null;
+  $('#git').hidden = false; $('#git-diff').hidden = true; $('#git-prform').hidden = true;
+  $('#git-msg').value = ''; $('#git-pr-title').value = ''; $('#git-pr-body').value = ''; $('#git-pr-base').value = ''; $('#git-pr-draft').checked = false;
+  gitNote('');
+  $('#git-msg').focus();
+  await loadGit();
+}
+function closeGit() { $('#git').hidden = true; gitId = null; focusTerm(); }
+function gitNote(text, kind, url) {
+  const n = $('#git-note'); n.textContent = text || ''; n.hidden = !text; n.className = kind || '';
+  if (url) {
+    const a = document.createElement('a'); a.href = '#'; a.textContent = url;
+    a.addEventListener('click', (e) => { e.preventDefault(); orch.openExternal(url); });
+    n.append(' ', a);
+  }
+}
+async function loadGit() {
+  const id = gitId;
+  $('#git-head').textContent = tr('loading…');
+  const r = await orch.git.status(id);
+  if (id !== gitId) return;
+  if (!r.ok) { $('#git-head').textContent = ''; gitNote(r.error, 'err'); return; }
+  gitSt = r.value; drawGit();
+}
+function drawGit() {
+  const st = gitSt, head = $('#git-head'); head.textContent = '';
+  const box = $('#git-files'); box.textContent = '';
+  if (!st.repo) { gitNote(tr('This folder is not a git repository.'), 'err'); setGitButtons(); return; }
+  const b = document.createElement('span'); b.className = 'git-branch'; b.textContent = st.branch; head.appendChild(b);
+  const info = [];
+  if (st.upstream) info.push('→ ' + st.upstream);
+  if (st.ahead) info.push('↑' + st.ahead);
+  if (st.behind) info.push('↓' + st.behind);
+  if (!st.upstream && st.hasRemote) info.push(tr('not pushed yet'));
+  if (!st.hasRemote) info.push(tr('no remote'));
+  if (info.length) { const i = document.createElement('span'); i.className = 'git-info'; i.textContent = info.join('  '); head.appendChild(i); }
+  if (st.pr) {
+    const a = document.createElement('a'); a.href = '#'; a.className = 'git-prlink';
+    a.textContent = tr('PR #{n} · {state}', { n: st.pr.number, state: String(st.pr.state).toLowerCase() });
+    a.title = st.pr.title || ''; a.addEventListener('click', (e) => { e.preventDefault(); orch.openExternal(st.pr.url); });
+    head.appendChild(a);
+  }
+  if (!st.files.length) { const d = document.createElement('div'); d.className = 'git-empty'; d.textContent = tr('No uncommitted changes.'); box.appendChild(d); }
+  for (const f of st.files) {
+    const code = (f.x + f.y).trim() || '?';
+    const kind = code === '??' ? 'new' : /D/.test(code) ? 'del' : /A/.test(code) ? 'add' : /R/.test(code) ? 'ren' : 'mod';
+    const file = f.path.includes(' -> ') ? f.path.split(' -> ').pop() : f.path;
+    const row = document.createElement('div'); row.className = 'git-file' + (file === gitDiffPath ? ' sel' : '');
+    const c = document.createElement('span'); c.className = 'git-code c-' + kind; c.textContent = tr({ new: 'new file', del: 'deleted', add: 'added', ren: 'renamed', mod: 'modified' }[kind]);
+    const p = document.createElement('span'); p.className = 'git-path'; p.textContent = f.path;
+    row.append(c, p);
+    row.addEventListener('click', () => showDiff(file, code === '??'));
+    box.appendChild(row);
+  }
+  if (st.more) { const d = document.createElement('div'); d.className = 'git-empty'; d.textContent = tr('…and {n} more', { n: st.more }); box.appendChild(d); }
+  if (!$('#git-pr-title').value) $('#git-pr-title').value = st.lastSubject || '';
+  setGitButtons();
+}
+async function showDiff(file, untracked) {
+  const pre = $('#git-diff');
+  if (gitDiffPath === file && !pre.hidden) { pre.hidden = true; gitDiffPath = null; drawGit(); return; }
+  gitDiffPath = file; drawGit();
+  pre.hidden = false; pre.textContent = tr('loading…');
+  const r = await orch.git.diff(gitId, file, untracked);
+  if (gitDiffPath !== file) return;
+  pre.textContent = '';
+  const text = r.ok ? r.value : r.error;
+  for (const line of (text || tr('(no differences)')).split('\n')) {
+    const el = document.createElement('div');
+    el.className = /^(\+\+\+|---|diff |index |new file|deleted file)/.test(line) ? 'd-meta' : line[0] === '+' ? 'd-add' : line[0] === '-' ? 'd-del' : line.startsWith('@@') ? 'd-hunk' : '';
+    el.textContent = line || ' ';
+    pre.appendChild(el);
+  }
+  pre.scrollTop = 0;
+}
+function setGitButtons() {
+  const st = gitSt || {}, s = sessions.get(gitId) || {};
+  const changes = !!(st.repo && st.files && st.files.length);
+  const set = (sel, on, why) => { const b = $(sel); b.disabled = gitBusy || !on; b.title = !on && why ? tr(why) : (b.dataset.title ? tr(b.dataset.title) : ''); };
+  set('#git-commit', changes, 'Nothing to commit');
+  set('#git-commit-push', changes && st.hasRemote, st.hasRemote ? 'Nothing to commit' : 'The repository has no remote');
+  set('#git-push', st.repo && st.hasRemote && (!st.upstream || st.ahead > 0), st.hasRemote ? 'Nothing to push' : 'The repository has no remote');
+  set('#git-pr-open', st.repo && st.hasRemote && st.gh && !st.pr, !st.gh ? 'Needs the GitHub CLI (gh), installed and signed in' : st.pr ? 'This branch already has a pull request' : 'The repository has no remote');
+  set('#git-pr-create', st.repo && st.gh && !st.pr);
+  $('#git-agent').hidden = isShell(s) || !s.running;
+  $('#git-agent').disabled = !changes;
+}
+async function gitAction(btn, call, done) {
+  if (gitBusy) return;
+  gitBusy = true; setGitButtons();
+  const label = btn.textContent; btn.textContent = tr('Working…'); gitNote('');
+  try {
+    const r = await call();
+    if (!r.ok) gitNote(r.error, 'err');
+    else done(r.value);
+  } finally {
+    gitBusy = false; btn.textContent = label;
+    if (gitId) { await loadGit(); orch.git.refreshBranch(gitId); }
+  }
+}
+function gitCommit(push) {
+  const msg = $('#git-msg').value.trim();
+  if (!msg) { gitNote(tr('Write a commit message first.'), 'err'); $('#git-msg').focus(); return; }
+  gitAction($(push ? '#git-commit-push' : '#git-commit'), () => orch.git.commit(gitId, msg, push), (v) => { $('#git-msg').value = ''; gitNote(v, 'ok'); });
+}
+$('#git-commit').addEventListener('click', () => gitCommit(false));
+$('#git-commit-push').addEventListener('click', () => gitCommit(true));
+$('#git-push').addEventListener('click', () => gitAction($('#git-push'), () => orch.git.push(gitId), (v) => gitNote(v || tr('Pushed.'), 'ok')));
+$('#git-pr-open').addEventListener('click', () => { $('#git-prform').hidden = !$('#git-prform').hidden; if (!$('#git-prform').hidden) $('#git-pr-title').focus(); });
+$('#git-pr-create').addEventListener('click', () => gitAction($('#git-pr-create'),
+  () => orch.git.pr(gitId, { title: $('#git-pr-title').value, body: $('#git-pr-body').value, base: $('#git-pr-base').value, draft: $('#git-pr-draft').checked }),
+  (v) => { $('#git-prform').hidden = true; gitNote(tr('Pull request created:'), 'ok', v.url); if (v.url) orch.openExternal(v.url); }));
+$('#git-agent').addEventListener('click', () => {
+  const id = gitId;
+  const text = 'Review the uncommitted changes in this repository (git status, git diff) and commit them with a clear, concise commit message. Do not push.';
+  closeGit(); activate(id);
+  orch.write(id, '\x1b[200~' + text + '\x1b[201~');      // into the prompt only – the user sends it with Enter
+});
+$('#git-refresh').addEventListener('click', () => { gitNote(''); loadGit(); });
+$('#git-close').addEventListener('click', closeGit);
+$('#git').addEventListener('mousedown', (e) => { if (e.target.id === 'git') closeGit(); });
+$('#git').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { e.preventDefault(); closeGit(); }
+  else if (e.key === 'Enter' && modKey(e) && e.target.id === 'git-msg') { e.preventDefault(); gitCommit(e.shiftKey); }
+});
+
 // ------------------------------------------------------------------ updates (installed version from GitHub Releases)
 function renderUpdate(u) {
   const box = $('#update'); box.textContent = '';
@@ -865,7 +998,7 @@ orch.update().then((u) => { updateState = u; renderUpdate(u); });
 // ------------------------------------------------------------------ language (English by default, Czech in Settings)
 // static texts in index.html are English; the original is remembered so switching back works
 function applyStatic() {
-  const skip = '#list, #topbar, #st-list, #f-list, #counts, #limits, #update, #pv-body, #terms .term, #model-menu';
+  const skip = '#list, #topbar, #st-list, #f-list, #counts, #limits, #update, #pv-body, #terms .term, #model-menu, #git-head, #git-files, #git-diff, #git-note';
   for (const el of document.body.querySelectorAll('*')) {
     if (el.closest(skip)) continue;
     for (const a of ['title', 'placeholder']) {

@@ -170,10 +170,11 @@ const STATUS_BY_EVENT = {
 
 // git branch with a short cache (statusline updates arrive often)
 const branchCache = new Map();
-function refreshBranch(s) {
-  if (s.kind === 'ssh') return;
+function refreshBranch(s, always) {
+  if (isRemote(s)) return;                                         // over SSH the branch comes from Claude's statusline
+  if (always && !s.stats) s.stats = {};                            // Codex / Antigravity / terminal: branch for the Git panel
   const c = branchCache.get(s.cwd);
-  if (c && Date.now() - c.at < 15000) { if (s.stats) s.stats.branch = c.branch; return; }
+  if (c && Date.now() - c.at < 15000) { if (s.stats && s.stats.branch !== c.branch) { s.stats.branch = c.branch; if (always) emit(s); } return; }
   branchCache.set(s.cwd, { at: Date.now(), branch: c ? c.branch : '' });
   execFile('git', ['-c', 'safe.directory=*', '-C', s.cwd, '--no-optional-locks', 'branch', '--show-current'],
     { windowsHide: true, timeout: 3000 }, (err, out) => {
@@ -824,6 +825,9 @@ function uniqueName(base) {
   return name;
 }
 
+// ------------------------------------------------------------------ Git panel (commit, push, pull request)
+require('./gitpanel')({ ipcMain, sessions, isRemote, sshExec, shq, remoteDir, GH: exe('gh') });
+
 // ------------------------------------------------------------------ git worktrees
 // A session can get its own git worktree (<repo>/.worktrees/<branch>), so several agents can work on one
 // repository in parallel without touching each other's files. The session simply runs in the worktree folder,
@@ -953,7 +957,9 @@ ipcMain.handle('session:active', (_e, id) => {
   activeId = id;
   const s = sessions.get(id);
   if (s && s.attention) { s.attention = false; emit(s); }
+  if (s) refreshBranch(s, true);
 });
+ipcMain.handle('git:branch', (_e, id) => { const s = sessions.get(id); if (s) { branchCache.delete(s.cwd); refreshBranch(s, true); } });
 ipcMain.handle('session:title', (_e, id, title) => {
   const s = sessions.get(id); if (!s) return;
   s.title = String(title || '').replace(/^[^\p{L}\p{N}]+/u, '').slice(0, 120); // strip the "✳ " spinner

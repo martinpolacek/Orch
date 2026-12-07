@@ -95,6 +95,15 @@ local `.git/info/exclude`, so nothing is committed. Sessions in worktrees of one
 folder for messaging. When you remove the session, Orch asks whether to delete the worktree folder too
 (the branch and its commits are always kept; a worktree with uncommitted changes is never deleted).
 
+## Commit, push and pull requests
+Click the branch in the top bar to open the **Git** panel for the session's folder: the changed files with their
+diff, a commit message, **Commit**, **Commit and push**, **Push** and **Pull request…** (title, description, base
+branch, draft). Pull requests use the [GitHub CLI](https://cli.github.com) (`gh`, installed and signed in); the
+panel shows the existing pull request of the branch. **Let the agent commit** puts a request into the agent's
+prompt instead, so the agent writes the commit message itself. It works for local and SSH sessions (over SSH the
+commands run on the server) and fits worktree sessions: let an agent work on its branch, then push it and open a
+pull request.
+
 ## SSH
 **Claude over SSH**: host from `~/.ssh/config`, the folder list is loaded from the server. State and status line come
 back through a reverse tunnel (`ssh -R`) – remote hooks send them with `curl` to Orch's local server; nothing is

@@ -112,6 +112,38 @@
     </div>
   </div>
 
+  <div id="git" hidden>
+    <div class="dialog">
+      <h2><span>Git</span> <span id="git-head"></span></h2>
+      <div id="git-files"></div>
+      <pre id="git-diff" hidden></pre>
+      <textarea id="git-msg" rows="3" placeholder="Commit message" spellcheck="false"></textarea>
+      <div class="row">
+        <button id="git-agent" title="Puts a request into the agent's prompt (you send it with Enter)">Let the agent commit</button>
+        <span class="git-gap"></span>
+        <button id="git-commit">Commit</button>
+        <button id="git-commit-push" class="primary">Commit and push</button>
+        <button id="git-push">Push</button>
+        <button id="git-pr-open">Pull request…</button>
+      </div>
+      <div id="git-prform" hidden>
+        <input id="git-pr-title" placeholder="Pull request title" autocomplete="off" spellcheck="false">
+        <textarea id="git-pr-body" rows="4" placeholder="Description (optional)"></textarea>
+        <div class="row">
+          <input id="git-pr-base" placeholder="Base branch (default: the repository's default branch)" autocomplete="off" spellcheck="false">
+          <label class="f-check"><input type="checkbox" id="git-pr-draft"><span>Draft</span></label>
+          <button id="git-pr-create" class="primary">Create pull request</button>
+        </div>
+      </div>
+      <div id="git-note" hidden></div>
+      <div class="row end">
+        <span class="hint">Commit takes all changes in the folder (git add -A).</span>
+        <button id="git-refresh">Refresh</button>
+        <button id="git-close">Close</button>
+      </div>
+    </div>
+  </div>
+
   <script src="../../node_modules/@xterm/xterm/lib/xterm.js"></script>
   <script src="../../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
   <script src="../../node_modules/@xterm/addon-unicode11/lib/addon-unicode11.js"></script>
