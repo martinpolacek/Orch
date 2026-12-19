@@ -12,13 +12,16 @@ const tr = I18N.t;
 
 const SMOKE = process.env.ORCH_SMOKE;   // automated test: separate data, hidden window
 if (SMOKE) app.setPath('userData', path.join(os.tmpdir(), 'orch-smoke'));
+// development version next to the installed one: own data folder, temp files and app id (they must not share sessions.json)
+const PROFILE = !SMOKE && process.env.ORCH_PROFILE;
+if (PROFILE) app.setPath('userData', path.resolve(PROFILE));
 // default projects folder in the "New session" dialog (C:\Work if it exists, otherwise home)
 const WORK_ROOT = process.env.ORCH_WORK_ROOT || (fs.existsSync('C:\\Work') ? 'C:\\Work' : os.homedir());
 // in the installed build the code is in app.asar; scripts run externally (node) live in app.asar.unpacked
 const unpacked = (p) => p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
 const DATA_DIR = app.getPath('userData');
 const STORE = path.join(DATA_DIR, 'sessions.json');
-const TMP = path.join(os.tmpdir(), SMOKE ? 'orch-smoke-tmp' : 'orch');   // the test must not overwrite hooks.json of the running app
+const TMP = path.join(os.tmpdir(), SMOKE ? 'orch-smoke-tmp' : PROFILE ? 'orch-' + path.basename(path.resolve(PROFILE)) : 'orch');   // the test must not overwrite hooks.json of the running app
 // on Windows TEMP is in 8.3 form => no spaces/diacritics
 const PASTES = path.join(TMP, 'pastes');
 const HOOKS_FILE = path.join(TMP, 'hooks.json');
@@ -189,6 +192,12 @@ const limitMap = new Map();   // key -> { key, label?, pct, reset }
 function setLimit(key, pct, reset, label) {
   limitMap.set(key, { key, pct, reset: reset || null, ...(label ? { label } : {}) });
 }
+// a complete fresh set for one agent: windows the account no longer has disappear
+function replaceLimits(prefix, items) {
+  for (const k of [...limitMap.keys()]) if (k.startsWith(prefix)) limitMap.delete(k);
+  for (const i of items) setLimit(i.key, i.pct, i.reset, i.label);
+  publishLimits();
+}
 function publishLimits() {
   const order = (k) => (k === 'five_hour' ? 0 : k === 'seven_day' ? 1 : 2);
   const items = [...limitMap.values()].sort((a, b) => order(a.key) - order(b.key) || a.key.localeCompare(b.key));
@@ -204,6 +213,7 @@ function loadLimits() {
   try {
     for (const it of JSON.parse(fs.readFileSync(LIMITS_FILE, 'utf8')).items || []) {
       const r = it.reset ? (typeof it.reset === 'number' && it.reset < 1e12 ? it.reset * 1000 : Date.parse(it.reset)) : 0;
+      if (/^(codex_5h|codex_7d|agy_week)$/.test(it?.key)) continue;   // older versions: the window could be mislabelled
       if (it && it.key && !(r && r < Date.now())) limitMap.set(it.key, it);
     }
     publishLimits();
@@ -679,13 +689,15 @@ function cancelPeer(id, why) {
 
 // ------------------------------------------------------------------ Codex / Antigravity as the main agent, settings
 const M = require('./mains')({
-  sessions, ptys, emit, saveSoon, attention, setLimit, publishLimits, findRollout, parseCodexRollout,
+  sessions, ptys, emit, saveSoon, attention, replaceLimits, findRollout, parseCodexRollout,
   DATA_DIR, TMP, TOKEN, AGENT_LOGS, EXT_AGENT, CLAUDE, CODEX, AGY, NODE, CODEX_SESSIONS, SMOKE, hookPort: () => hookPort, onPeer, t: tr, onLang: (l) => I18N.setLang(l), peerNames: (s) => peersOf(s).map(x => x.name),
 });
 I18N.setLang(M.config().lang);
 ipcMain.handle('config:get', () => M.config());
 ipcMain.handle('config:set', (_e, c) => M.setConfig(c));
 ipcMain.handle('cli:status', (_e, force) => M.cliStatus(!!force));
+ipcMain.handle('models:list', (_e, kind) => (M.isMainKind(kind) ? M.models(kind) : []));
+ipcMain.handle('model:picked', (_e, id, pick) => { const s = sessions.get(id); if (s && M.isMainKind(s.kind) && pick) M.picked(s, pick); });
 
 // ------------------------------------------------------------------ PTY
 function startPty(s, { fresh = false } = {}) {
@@ -990,10 +1002,10 @@ ipcMain.handle('session:title', (_e, id, title) => {
   emit(s); saveSoon();
 });
 
-ipcMain.on('pty:write', (_e, id, data) => {
+ipcMain.on('pty:write', (_e, id, data, command) => {
   const p = ptys.get(id); if (!p) return;
   p.write(data);
-  const s = sessions.get(id); if (s && M.isMainKind(s.kind)) M.onInput(s, data);
+  const s = sessions.get(id); if (s && !command && M.isMainKind(s.kind)) M.onInput(s, data);
 });
 ipcMain.on('pty:resize', (_e, id, cols, rows) => {
   if (cols > 1 && rows > 1) lastSize = { cols, rows };
@@ -1257,7 +1269,7 @@ function createWindow() {
   });
 }
 
-const APP_ID = SMOKE ? 'orch.smoke' : 'orch.claude.sessions';   // the test must not touch the real app's shortcut
+const APP_ID = SMOKE ? 'orch.smoke' : PROFILE ? 'orch.profile' : 'orch.claude.sessions';   // the test must not touch the real app's shortcut
 const ICON = unpacked(path.join(__dirname, '..', 'assets', 'icon.ico'));
 if (IS_WIN) {
   app.setAppUserModelId(APP_ID);
@@ -1270,7 +1282,7 @@ let updating = false;
 
 // Start menu shortcut with the same AppUserModelID => correct icon for the pinned app too
 function ensureShortcut() {
-  if (process.platform !== 'win32' || SMOKE || PACKAGED) return;   // for the installed build the installer creates the shortcut
+  if (process.platform !== 'win32' || SMOKE || PROFILE || PACKAGED) return;   // for the installed build the installer creates the shortcut
   const lnk = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Orch.lnk');
   if (!fs.existsSync(EXE)) return;
   try {

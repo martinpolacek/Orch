@@ -178,6 +178,12 @@ kbd { font: 10.5px var(--mono); color: var(--text3); background: var(--raised); 
 #model-menu .mm-item.cur .mm-hint { margin-right: 0; }
 #model-menu kbd { margin-left: auto; }
 #model-menu .mm-sep { height: 1px; background: var(--border-soft); margin: 4px 6px; }
+#model-menu { max-height: calc(100vh - 80px); overflow-y: auto; }
+#model-menu .off { opacity: .5; pointer-events: none; }
+#model-menu .mm-efforts { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 10px 8px; max-width: 320px; }
+#model-menu .mm-effort { padding: 2px 8px; border-radius: 6px; border: 1px solid var(--border-soft); font-size: 11.5px; color: var(--text3); cursor: pointer; }
+#model-menu .mm-effort:hover { background: var(--raised); color: var(--text); }
+#model-menu .mm-effort.cur { border-color: var(--clay); color: var(--text); }
 #model-menu .mm-warn { padding: 6px 10px 4px; font-size: 11.5px; color: var(--running); }
 .item .kind-shell.ssh { color: #9dbde6; border-color: #3a4a5e; }
 #f-list .opt.muted { color: var(--text4); cursor: default; }

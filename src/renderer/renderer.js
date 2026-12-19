@@ -66,7 +66,7 @@ function getTerm(id) {
       if (d === '\r') orch.start(id);
       return;
     }
-    orch.write(id, d);
+    userWrite(id, d);
   });
   term.onTitleChange((title) => {
     const clean = String(title || '').replace(/^[^\p{L}\p{N}]+/u, '');
@@ -169,7 +169,7 @@ function handleKey(e, id, term) {
     return false;
   }
   // Shift+Enter = new line in the Claude prompt (ESC CR like Alt+Enter)
-  if (e.shiftKey && !e.ctrlKey && !e.altKey && k === 'enter') { e.preventDefault(); orch.write(id, '\x1b\r'); return false; }
+  if (e.shiftKey && !e.ctrlKey && !e.altKey && k === 'enter') { e.preventDefault(); userWrite(id, '\x1b\r'); return false; }
   return true;
 }
 
@@ -399,10 +399,10 @@ function renderTopbar() {
     if (title) el.title = title;
     stats.appendChild(el); return el;
   };
-  if (st2.model) {
-    const canSwitch = s.kind === 'claude' || s.kind === 'ssh';
-    const el = pill('model', st2.model + (s.running && canSwitch ? ' ▾' : ''), tr(!canSwitch ? 'Model' : s.running ? 'Change model' : 'Model (session not running)'));
-    if (s.running && (s.kind === 'claude' || s.kind === 'ssh')) {
+  if (st2.model || (KIND_LABEL[s.kind] && s.running)) {       // Codex / Antigravity: selectable even when the model is not known yet
+    const canSwitch = s.kind === 'claude' || s.kind === 'ssh' || !!KIND_LABEL[s.kind];
+    const el = pill('model', (st2.model || tr('Model')) + (st2.effort ? ' ' + st2.effort : '') + (s.running && canSwitch ? ' ▾' : ''), tr(!canSwitch ? 'Model' : s.running ? 'Change model' : 'Model (session not running)'));
+    if (s.running && canSwitch) {
       el.classList.add('clickable');
       el.addEventListener('click', (e) => { e.stopPropagation(); openModelMenu(el, s); });
     }
@@ -454,12 +454,14 @@ function renderLimits() {
   const el = box;
   const who = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' }[owner];
   const lines = [];
+  // Antigravity has separate limits for Gemini and for Claude/GPT models: show those of the current model, all of them in the tooltip
+  const third = /^(claude|gpt)/i.test(s?.stats?.model || '');
   for (const it of items) {
     const label = owner === 'claude' ? limitLabel(it.key) : String(it.label || it.key).replace(/^(Codex|Antigravity)\s+/, '');
     const g = document.createElement('span'); g.className = 'lim';
     const l = document.createElement('span'); l.className = 'lim-label'; l.textContent = label;
     g.append(l, meter(it.pct), document.createTextNode(Math.round(it.pct) + '%'));
-    el.appendChild(g);
+    if (owner !== 'agy' || it.key.startsWith('agy_3p') === third) el.appendChild(g);
     lines.push(`${label}: ${Math.round(it.pct)} %${fmtReset(it.reset) ? ' (' + fmtReset(it.reset) + ')' : ''}`);
   }
   el.title = [tr('{who} account limits', { who }), ...lines].join('\n');
@@ -487,6 +489,7 @@ const MODELS = [
 
 function openModelMenu(anchor, s) {
   closeModelMenu();
+  if (KIND_LABEL[s.kind]) return openTuiModelMenu(anchor, s);
   const menu = document.createElement('div'); menu.id = 'model-menu';
   const cur = (s.stats && s.stats.model || '').toLowerCase();
   for (const m of MODELS) {
@@ -507,11 +510,100 @@ function openModelMenu(anchor, s) {
     const w = document.createElement('div'); w.className = 'mm-warn'; w.textContent = tr('Claude is working – the change applies to the next message.');
     menu.appendChild(w);
   }
-  document.body.appendChild(menu);
-  const r = anchor.getBoundingClientRect();
+  showModelMenu(menu, anchor.getBoundingClientRect());
+}
+function showModelMenu(menu, r) {
+  if (!menu.isConnected) { document.body.appendChild(menu); setTimeout(() => document.addEventListener('mousedown', outsideClose, true), 0); }
   menu.style.top = (r.bottom + 6) + 'px';
   menu.style.left = Math.min(r.left, window.innerWidth - menu.offsetWidth - 12) + 'px';
-  setTimeout(() => document.addEventListener('mousedown', outsideClose, true), 0);
+}
+
+// Codex / Antigravity: the models and efforts their CLI offers to this account
+async function openTuiModelMenu(anchor, s) {
+  const menu = document.createElement('div'); menu.id = 'model-menu';
+  const r = anchor.getBoundingClientRect();          // the top bar may be re-rendered while the list loads
+  const note = (text) => { const w = document.createElement('div'); w.className = 'mm-warn'; w.textContent = text; menu.appendChild(w); };
+  note(tr('Loading models…')); showModelMenu(menu, r);
+  const list = await orch.models(s.kind).catch(() => []);
+  if (!menu.isConnected) return;
+  menu.textContent = '';
+  s = sessions.get(s.id) || s;
+  const st = s.stats || {}, busy = s.status === 'running' || s.status === 'waiting';
+  if (!list.length) note(tr('{cli} did not return its models.', { cli: KIND_LABEL[s.kind] }));
+  const choose = (m, effort) => { closeModelMenu(); switchTuiModel(s.id, m, m.efforts.find((e) => e.effort === effort)); };
+  for (const m of list) {
+    const cur = m.id === st.modelId;
+    const it = document.createElement('div'); it.className = 'mm-item' + (cur ? ' cur' : '') + (busy ? ' off' : '');
+    const l = document.createElement('span'); l.textContent = m.label; it.append(l);
+    if (!busy) it.addEventListener('click', () => choose(m, m.efforts.some((e) => e.effort === st.effort) ? st.effort : m.effort));
+    menu.appendChild(it);
+    if (!cur || m.efforts.length < 2) continue;
+    const row = document.createElement('div'); row.className = 'mm-efforts' + (busy ? ' off' : '');
+    for (const e of m.efforts) {
+      const b = document.createElement('span'); b.className = 'mm-effort' + (e.effort === st.effort ? ' cur' : ''); b.textContent = e.effort;
+      if (!busy) b.addEventListener('click', () => choose(m, e.effort));
+      row.appendChild(b);
+    }
+    menu.appendChild(row);
+  }
+  if (busy) note(tr('The model can be changed once {cli} finishes or gets your answer.', { cli: KIND_LABEL[s.kind] }));
+  showModelMenu(menu, r);
+}
+
+// What the CLI shows: the text of its prompt box (between the last two rules) and the status line below it
+function tuiScreen(id) {
+  const t = terms.get(id); if (!t) return { prompt: '', status: '' };
+  const b = t.term.buffer.active, lines = [];
+  for (let i = b.baseY; i < b.baseY + t.term.rows; i++) lines.push(b.getLine(i)?.translateToString(true) || '');
+  const rules = lines.flatMap((x, i) => (/^\s*[─━]{10,}\s*$/.test(x) ? [i] : []));
+  const [from, to] = rules.slice(-2);
+  return to === undefined ? { prompt: '', status: '' } : { prompt: lines.slice(from + 1, to).join('').replace(/\s+/g, ''), status: lines.slice(to + 1).join(' ') };
+}
+// Keyboard input. While Orch types a command into the CLI, it waits (answers of the terminal itself pass), so the two cannot mix
+const heldInput = new Map();   // id -> [data]
+const TERM_REPLY = /^\x1b(\[[?>=]?[\d;]*[Rcnuy]|\[\??[\d;]*\$y|\[[IO]$|[\]P])/;
+function userWrite(id, data) {
+  if (heldInput.has(id) && !TERM_REPLY.test(data)) heldInput.get(id).push(data); else orch.write(id, data);
+}
+async function until(fn, ms) { for (const end = Date.now() + ms; Date.now() < end;) { if (fn()) return true; await new Promise((r) => setTimeout(r, 50)); } return false; }
+// Types /model into the CLI. Enter is sent only when the prompt holds exactly our command: in a dialog (permission, folder
+// trust) it would confirm whatever is selected there, and after an unfinished message it would send that message.
+async function switchTuiModel(id, m, e) {
+  if (heldInput.has(id)) return;
+  heldInput.set(id, []);
+  let clean = false;
+  try { clean = await typeModelCommand(id, m, e); } finally {
+    const held = heldInput.get(id); heldInput.delete(id);
+    if (clean) for (const d of held) orch.write(id, d);       // otherwise our text may still be there: a held Enter would send it
+  }
+}
+// true = the prompt is as the user left it
+async function typeModelCommand(id, m, e) {
+  const s = sessions.get(id); if (!s || !s.running) return true;
+  const cli = KIND_LABEL[s.kind];
+  const cmd = s.kind === 'codex' ? `/model ${m.id}${e ? ' --reasoning=' + e.effort : ''}` : `/model ${e ? e.id : m.id}`;
+  const want = cmd.replace(/\s+/g, ''), typed = () => tuiScreen(id).prompt.slice(1) === want;
+  if (s.status === 'running' || s.status === 'waiting' || !/^[›>](?!\d+\.)/.test(tuiScreen(id).prompt)) { flash(id, tr('{cli} is not at its prompt – the model was not changed', { cli })); return true; }
+  focusTerm();
+  const before = tuiScreen(id).prompt;                // a draft or the CLI's placeholder
+  const inDraft = () => { const p = tuiScreen(id).prompt; return p.length === before.length + want.length && p.replace(want, '') === before; };
+  orch.writeCommand(id, cmd);
+  await until(() => typed() || inDraft(), 3000);
+  if (!typed()) {
+    // take back only what is provably ours: the draft with our command inserted at the cursor
+    const undo = inDraft();
+    if (undo) orch.writeCommand(id, '\x7f'.repeat(cmd.length));
+    flash(id, tr('Clear the prompt in {cli} first – the model was not changed', { cli }));
+    return undo && until(() => tuiScreen(id).prompt === before, 3000);
+  }
+  await new Promise((r) => setTimeout(r, 200));       // Enter right after the text would count as a paste
+  if (!typed()) return false;
+  orch.writeCommand(id, '\r');
+  const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const shown = new RegExp(esc(m.label) + (e ? '[\\s·]+' + esc(e.effort) + '(?![\\w-])' : ''), 'i');
+  if (await until(() => !typed() && shown.test(tuiScreen(id).status), 6000)) { orch.modelPicked(id, { modelId: m.id, model: m.label, effort: e ? e.effort : '' }); return true; }
+  flash(id, tr('{cli} did not confirm the model change – see the terminal', { cli }));
+  return false;
 }
 function outsideClose(e) { if (!e.target.closest('#model-menu')) closeModelMenu(); }
 function closeModelMenu() {
@@ -1075,7 +1167,7 @@ $('#git-agent').addEventListener('click', () => {
   const id = gitId;
   const text = 'Review the uncommitted changes in this repository (git status, git diff) and commit them with a clear, concise commit message. Do not push.';
   closeGit(); activate(id);
-  orch.write(id, '\x1b[200~' + text + '\x1b[201~');      // into the prompt only – the user sends it with Enter
+  userWrite(id, '\x1b[200~' + text + '\x1b[201~');      // into the prompt only – the user sends it with Enter
 });
 $('#git-refresh').addEventListener('click', () => { gitNote(''); loadGit(); });
 $('#git-close').addEventListener('click', closeGit);

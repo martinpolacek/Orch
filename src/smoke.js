@@ -100,6 +100,74 @@ module.exports = async function smoke(win, { sessions, ptys, out, token, port, s
       ptys.get(s.id)?.kill();
       throw new Error('git done');
     }
+    if (process.env.ORCH_SMOKE_MODELS) {    // model menu: real Codex (run it with a throw-away CODEX_HOME), Antigravity with a fake terminal; no prompt is sent
+      const R = res.models = {};
+      const wait = async (fn, ms) => { for (const e = Date.now() + ms; Date.now() < e;) { if (await fn()) return true; await sleep(100); } return false; };
+      const pill = () => js(`document.querySelector('.pill.model')?.textContent || ''`);
+      const open = async () => { await js(`document.querySelector('.pill.model').click()`); await wait(() => js(`!!document.querySelector('#model-menu .mm-item')`), 30000); };
+      const item = (t) => js(`[...document.querySelectorAll('#model-menu .mm-item')].find(x => x.textContent === ${JSON.stringify(t)}).click()`);
+      const effort = (t) => js(`[...document.querySelectorAll('#model-menu .mm-effort')].find(x => x.textContent === ${JSON.stringify(t)}).click()`);
+      const shot = async (n) => fs.writeFileSync(path.join(out, n), (await win.webContents.capturePage()).toPNG());
+      win.setSize(1300, 800); win.showInactive();
+      if (process.env.CODEX_HOME) {
+        const s = await js(`orch.create({ cwd: ${ROOTJ}, kind: 'codex', name: 'models-codex' }).then(s => { sessions.set(s.id, s); activate(s.id); return s; })`);
+        await wait(async () => sessions.get(s.id).stats?.model && /^›/.test(await js(`tuiScreen('${s.id}').prompt`)), 40000);
+        R.codexStart = await pill();
+        await open(); R.codexMenu = await js(`document.querySelector('#model-menu').innerText`); await shot('models-codex.png');
+        await item('GPT-6.2-Sol'); await wait(async () => /6\.2-Sol/.test(await pill()), 12000); R.codexModel = await pill();
+        await open(); await effort('low'); await wait(async () => /low/.test(await pill()), 12000); R.codexEffort = await pill();
+        R.codexStatusLine = (await js(`tuiScreen('${s.id}').status`)).trim().slice(0, 60);
+        await js(`orch.write('${s.id}', 'draft')`); await wait(() => js(`tuiScreen('${s.id}').prompt === '›draft'`), 5000);
+        await open(); await item('GPT-6.3-Astra'); await wait(() => js(`tuiScreen('${s.id}').prompt.includes('/model')`), 3000);
+        await wait(() => js(`tuiScreen('${s.id}').prompt === '›draft'`), 8000);
+        // typing while Orch tries to switch: nothing of it may be lost or deleted
+        await open(); await item('GPT-6.3-Astra'); await js(`(() => { for (const c of 'XYZ') terms.get('${s.id}').term.input(c); })()`);
+        await wait(() => js(`tuiScreen('${s.id}').prompt === '›draftXYZ'`), 10000); R.codexTypedMeanwhile = await js(`tuiScreen('${s.id}').prompt`);
+        await js(`orch.write('${s.id}', String.fromCharCode(127).repeat(3))`); await wait(() => js(`tuiScreen('${s.id}').prompt === '›draft'`), 5000);
+        R.codexDraftKept = await js(`tuiScreen('${s.id}').prompt`); R.codexAfterDraft = await pill();
+        ptys.get(s.id)?.kill();
+      }
+      if (process.env.ORCH_SMOKE_MODELS_AGY) {      // the signed-in Antigravity: there and back (it may save the model as its default)
+        const file = path.join(require('os').homedir(), '.gemini', 'antigravity-cli', 'settings.json'), saved = fs.readFileSync(file, 'utf8');
+        const cfg = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')).model; } catch (e) { return String(e); } };
+        const s = await js(`orch.create({ cwd: ${ROOTJ}, kind: 'agy', name: 'models-agy' }).then(s => { sessions.set(s.id, s); activate(s.id); return s; })`);
+        const A = R.agyReal = { default: cfg() };
+        try {
+        await wait(async () => sessions.get(s.id).stats?.model && (await js(`tuiScreen('${s.id}').prompt`)).startsWith('>'), 40000);
+        A.start = await pill(); const { model: label, effort: eff } = sessions.get(s.id).stats;
+        await wait(() => js(`(limits?.items || []).some(x => x.key.startsWith('agy_'))`), 20000); A.limits = await js(`document.querySelector('#limits').title`);
+        await open(); await shot('models-agy-real.png'); await item('Gemini Helium'); await wait(async () => /Helium/.test(await pill()), 12000); A.model = await pill();
+        await open(); await effort('low'); await wait(async () => /low/.test(await pill()), 12000); A.effort = await pill(); A.defaultAfter = cfg();
+        A.statusLine = (await js(`tuiScreen('${s.id}').status`)).trim().replace(/\s+/g, ' ');
+        await open(); await item(label); await wait(async () => (await pill()).startsWith(label), 12000);
+        if (eff && sessions.get(s.id).stats.effort !== eff) { await open(); await effort(eff); await wait(async () => (await pill()) === A.start, 12000); }
+        A.back = await pill(); A.status = sessions.get(s.id).status; A.everPrompted = !!sessions.get(s.id).everPrompted; A.claimed = sessions.get(s.id).sessionId;
+        await shot('models-agy-real-end.png');
+        } finally {                                   // whatever happened: the user's own default model is put back
+          ptys.get(s.id)?.kill(); await wait(() => !ptys.has(s.id), 5000);
+          const now = JSON.parse(fs.readFileSync(file, 'utf8')), old = JSON.parse(saved);
+          if (now.model !== old.model) { now.model = old.model; fs.writeFileSync(file, JSON.stringify(now) === JSON.stringify(old) ? saved : JSON.stringify(now, null, 2)); }
+          A.defaultBack = cfg();
+        }
+      }
+      const sent = []; let typed = '';
+      const draw = (body) => win.webContents.send('pty:data', 'fakeagy', '\x1b[2J\x1b[H' + body.join('\r\n'));
+      const rule = '─'.repeat(60), box = (p, st) => draw(['', rule, '> ' + p, rule, '? for shortcuts      auto · ' + st]);
+      sessions.set('fakeagy', { id: 'fakeagy', name: 'fakeagy', cwd: ROOT, kind: 'agy', createdAt: Date.now(), updatedAt: Date.now(), status: 'idle', running: true, stats: { model: 'Gemini Neon', modelId: 'gemini-4-neon', effort: 'high', ctx: null, cost: null, branch: '' } });
+      ptys.set('fakeagy', { resize() {}, kill() {}, write: (d) => { sent.push(d); if (d === '\r') { typed = ''; box('', 'Gemini Helium · low'); } else if (/^\//.test(d)) { typed = d; box(typed, 'Gemini Neon · high'); } } });
+      await js(`orch.list().then(l => { const s = l.find(x => x.id === 'fakeagy'); sessions.set(s.id, s); renderList(); activate(s.id); limits = { items: [{ key: 'agy_3p-5h', pct: 1, label: 'Antigravity Claude/GPT 5 h' }, { key: 'agy_gemini-5h', pct: 2, label: 'Antigravity 5 h' }, { key: 'agy_gemini-weekly', pct: 4, label: 'Antigravity 7 d' }] }; renderLimits(); })`);
+      R.agyLimits = await js(`document.querySelector('#limits').textContent`); R.agyLimitsAll = await js(`document.querySelector('#limits').title`);
+      draw(['Select login method:', '> 1. Continue', '  2. Other']); await sleep(300);      // a dialog: nothing may be typed into it
+      await open(); R.agyMenu = await js(`document.querySelector('#model-menu').innerText`); await shot('models-agy.png');
+      await item('Gemini Carbon'); await sleep(500); R.agyDialogSent = sent.slice();
+      box('', 'Gemini Neon · high'); await sleep(300);
+      await open(); await js(`switchTuiModel('fakeagy', { id: 'gemini-helium', label: 'Gemini Helium' }, { effort: 'low', id: 'gemini-helium-low' })`);
+      await wait(async () => /Helium/.test(await pill()), 3000);
+      R.agySent = sent.slice(); R.agyModel = await pill(); R.agyStatus = sessions.get('fakeagy').status; R.agyEverPrompted = !!sessions.get('fakeagy').everPrompted;
+      sessions.get('fakeagy').stats = {}; await js(`(() => { sessions.get('fakeagy').stats = {}; renderTopbar(); })()`); R.agyUnknownModel = await pill();
+      ptys.delete('fakeagy'); sessions.delete('fakeagy');
+      throw new Error('models done');
+    }
     if (process.env.ORCH_SMOKE_WORKTREE) {  // git worktree per session (in a throw-away repository)
       const R = res.worktree = {};
       const { execFileSync } = require('child_process');

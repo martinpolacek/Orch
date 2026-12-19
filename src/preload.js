@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('orch', {
   setActive: (id) => ipcRenderer.invoke('session:active', id),
   setTitle: (id, title) => ipcRenderer.invoke('session:title', id, title),
   write: (id, data) => ipcRenderer.send('pty:write', id, data),
+  writeCommand: (id, data) => ipcRenderer.send('pty:write', id, data, true),   // a CLI command typed by Orch, not a user's message
   resize: (id, cols, rows) => ipcRenderer.send('pty:resize', id, cols, rows),
   paste: () => ipcRenderer.invoke('clipboard:paste'),
   copy: (text) => ipcRenderer.invoke('clipboard:copy', text),
@@ -35,6 +36,8 @@ contextBridge.exposeInMainWorld('orch', {
   layout: () => ipcRenderer.invoke('layout:get'),
   setLayout: (l) => ipcRenderer.invoke('layout:set', l),
   limits: () => ipcRenderer.invoke('limits:get'),
+  models: (kind) => ipcRenderer.invoke('models:list', kind),                  // Codex / Antigravity
+  modelPicked: (id, pick) => ipcRenderer.invoke('model:picked', id, pick),
   version: () => ipcRenderer.invoke('app:version'),
   update: () => ipcRenderer.invoke('update:get'),
   installUpdate: () => ipcRenderer.invoke('update:install'),

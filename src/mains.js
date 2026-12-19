@@ -8,7 +8,7 @@ const path = require('path');
 const { execFile, spawn } = require('child_process');
 
 module.exports = function mains(ctx) {
-  const { sessions, emit, saveSoon, attention, setLimit, publishLimits, ptys, DATA_DIR, TMP, TOKEN, AGENT_LOGS, EXT_AGENT,
+  const { sessions, emit, saveSoon, attention, replaceLimits, ptys, DATA_DIR, TMP, TOKEN, AGENT_LOGS, EXT_AGENT,
     CLAUDE, CODEX, AGY, NODE, CODEX_SESSIONS, SMOKE } = ctx;
   const CONFIG = path.join(DATA_DIR, 'config.json');
   const SPOOL = path.join(TMP, 'spool');
@@ -37,9 +37,13 @@ module.exports = function mains(ctx) {
   const subsFor = (main) => ['claude', 'codex', 'agy'].filter((e) => e !== main && config.sub[e] && EXE[e] && fs.existsSync(EXE[e]));
 
   // ---------------------------------------------------------------- CLI status (installed / logged in)
+  // an npm install provides codex.cmd: Node starts batch files only through cmd.exe (constant arguments only, nothing to escape)
+  const viaCmd = (file, args) => (/\.(cmd|bat)$/i.test(file)
+    ? [process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `""${file}" ${args.join(' ')}"`], { windowsVerbatimArguments: true }] : [file, args, {}]);
   const run = (file, args, opts = {}) => new Promise((resolve) => {
     if (!file) return resolve({ ok: false, out: '' });
-    execFile(file, args, { windowsHide: true, timeout: 30000, maxBuffer: 2e6, ...opts }, (err, out, errOut) =>
+    const [exe, argv, extra] = viaCmd(file, args);
+    execFile(exe, argv, { windowsHide: true, timeout: 30000, maxBuffer: 2e6, ...extra, ...opts }, (err, out, errOut) =>
       resolve({ ok: !err, out: String(out || '') + String(errOut || '') }));
   });
   let statusCache = null, statusAt = 0;
@@ -58,10 +62,10 @@ module.exports = function mains(ctx) {
         const r = await run(exe, ['login', 'status']);
         logged = r.ok && /logged in/i.test(r.out); detail = (r.out.match(/using (\S+)/i) || ['', ''])[1];
       } else {
-        const r = await run(exe, ['usage']);
-        logged = r.ok && /%/.test(r.out) && !/log ?in|sign ?in|authenticat/i.test(r.out);
-        const m = r.out.match(/Weekly Limit Remaining\s+([\d.]+)%\s+(\S+)/i);
-        if (m) { setLimit('agy_week', 100 - Number(m[1]), m[2], 'Antigravity 7 d'); publishLimits(); left = m[1]; }
+        const groups = await agyUsage();
+        logged = !!groups;
+        const week = (groups || []).flatMap((g) => g.buckets || []).find((b) => b.id === 'gemini-weekly');
+        if (typeof week?.remaining_fraction === 'number') left = String(Math.round(100 * week.remaining_fraction));
       }
       return { installed: true, version, logged, detail, left, path: exe };
     };
@@ -69,7 +73,125 @@ module.exports = function mains(ctx) {
     statusCache = { claude, codex, agy }; statusAt = Date.now();
     return statusCache;
   }
-  if (AGY && !SMOKE) { setTimeout(() => cliStatus(true), 8000); setInterval(() => { if ([...sessions.values()].some((s) => s.kind === 'agy' && s.running)) cliStatus(true); }, 10 * 60000); }
+
+  // ---------------------------------------------------------------- account limits and models, as reported by the CLIs themselves
+  // one short-lived `codex app-server`: { name: [method, params] } => { name: result | null }; null when it cannot be asked
+  function codexRpc(calls, ms = 25000) {
+    return new Promise((resolve) => {
+      if (!CODEX || !fs.existsSync(CODEX)) return resolve(null);
+      const [exe, argv, extra] = viaCmd(CODEX, ['app-server']);
+      let child; try { child = spawn(exe, argv, { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], ...extra }); } catch { return resolve(null); }
+      const names = Object.keys(calls), res = {}; let buf = '', over = false;
+      const finish = (v) => { if (over) return; over = true; clearTimeout(timer); try { child.stdin.end(); if (exe === CODEX) child.kill(); } catch { } resolve(v); };   // behind cmd.exe the server ends with its stdin
+      const timer = setTimeout(() => finish(Object.keys(res).length ? res : null), ms);
+      const send = (o) => child.stdin.write(JSON.stringify(o) + '\n');
+      child.on('error', () => finish(null)); child.on('close', () => finish(Object.keys(res).length ? res : null));
+      child.stdin.on('error', () => { });
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (c) => {
+        buf += c; const lines = buf.split('\n'); buf = lines.pop();
+        for (const l of lines) {
+          let m; try { m = JSON.parse(l); } catch { continue; }
+          if (m.method) continue;                                                 // notification / request from the server
+          if (m.id === 0) { if (m.error) return finish(null); send({ method: 'initialized' }); names.forEach((n, i) => send({ id: i + 1, method: calls[n][0], params: calls[n][1] })); }
+          else if (names[m.id - 1]) { res[names[m.id - 1]] = m.result || null; if (Object.keys(res).length === names.length) finish(res); }
+        }
+      });
+      send({ id: 0, method: 'initialize', params: { clientInfo: { name: 'orch', version: '1' } } });
+    });
+  }
+  // Codex: which windows an account has differs by plan and over time ("primary" may be the weekly one) => label by length
+  let codexLimitsAt = 0;
+  function codexLimits(windows, at) {
+    if (at <= codexLimitsAt) return;
+    codexLimitsAt = at;
+    const label = (min) => (min >= 1440 ? `${Math.round(min / 1440)} d` : `${Math.round(min / 60)} h`);
+    replaceLimits('codex_', windows.filter((w) => w && typeof w.pct === 'number' && w.min)
+      .map((w) => ({ key: 'codex_' + String(w.min).padStart(6, '0'), pct: w.pct, reset: w.reset, label: 'Codex ' + label(w.min) })));
+  }
+  // Antigravity: two model groups (Gemini / Claude and GPT), each with a 5-hour and a weekly limit; null = not signed in
+  async function agyUsage() {
+    const r = await run(AGY, ['usage', '--json']);
+    let groups; try { groups = JSON.parse(r.out.slice(r.out.indexOf('{'), r.out.lastIndexOf('}') + 1)).command.data.groups; } catch { }
+    if (!r.ok || !Array.isArray(groups)) return null;
+    replaceLimits('agy_', groups.flatMap((g) => (g.buckets || []).filter((b) => typeof b.remaining_fraction === 'number').map((b) => ({
+      key: 'agy_' + b.id, pct: 100 * (1 - b.remaining_fraction), reset: b.reset_time,
+      label: `Antigravity ${/^gemini/.test(b.id) ? '' : 'Claude/GPT '}${b.window === 'weekly' ? '7 d' : String(b.window || b.name).replace(/^(\d+)h$/, '$1 h')}` }))));
+    return groups;
+  }
+  const limitsAt = {};
+  async function refreshLimits(kind) {
+    if (!EXE[kind] || Date.now() - (limitsAt[kind] || 0) < 60000) return;
+    limitsAt[kind] = Date.now();
+    if (kind === 'agy') return void await agyUsage();
+    const r = (await codexRpc({ limits: ['account/rateLimits/read'] }))?.limits?.rateLimits;
+    if (r) codexLimits([r.primary, r.secondary].map((w) => w && { pct: w.usedPercent, min: w.windowDurationMins, reset: w.resetsAt }), Date.now());
+  }
+  if (!SMOKE) {
+    setTimeout(() => { refreshLimits('codex'); refreshLimits('agy'); }, 8000);
+    setInterval(() => { for (const k of ['codex', 'agy']) if ([...sessions.values()].some((s) => s.kind === k && s.running)) refreshLimits(k); }, 5 * 60000);
+  }
+
+  // models for the menu: [{ id, label, efforts: [{ effort, id }], effort: default }]
+  const modelCache = {};   // kind -> { at, list }
+  const AGY_EFFORT = /-(none|low|medium|high|xhigh|max)$/;
+  async function models(kind) {
+    const c = modelCache[kind];
+    if (c && Date.now() - c.at < 10 * 60000) return c.list;
+    let list = [];
+    if (kind === 'codex') {
+      const r = await codexRpc({ models: ['model/list', {}] });
+      list = (r?.models?.data || []).filter((m) => !m.hidden).map((m) => ({ id: m.model, label: m.displayName || m.model, effort: m.defaultReasoningEffort, isDefault: !!m.isDefault,
+        efforts: (m.supportedReasoningEfforts || []).map((e) => ({ effort: e.reasoningEffort, id: m.model })) }));
+    } else {
+      const r = await run(AGY, ['models']);
+      for (const l of r.ok ? r.out.split(/\r?\n/) : []) {                         // "gemini-4-neon-high<TAB>Gemini Neon (High)"
+        const m = l.match(/^([\w.-]+)\t(.+)$/); if (!m) continue;
+        const effort = (m[1].match(AGY_EFFORT) || [])[1], id = m[1].replace(AGY_EFFORT, '');
+        if (!effort) { list.push({ id, label: m[2].trim(), efforts: [] }); continue; }
+        let f = list.find((x) => x.id === id && x.efforts.length);
+        if (!f) list.push(f = { id, label: m[2].replace(/\s*\([^)]*\)\s*$/, '').trim(), efforts: [] });
+        f.efforts.push({ effort, id: m[1] });
+      }
+      const order = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
+      for (const f of list) { f.efforts.sort((a, b) => order.indexOf(a.effort) - order.indexOf(b.effort)); f.effort = (f.efforts.find((e) => e.effort === 'high') || f.efforts[f.efforts.length - 1])?.effort; }
+    }
+    if (!list.length) return c ? c.list : [];
+    modelCache[kind] = { at: Date.now(), list };
+    return list;
+  }
+  const slug = (label) => String(label).toLowerCase().replace(/[()]/g, '').trim().replace(/[\s.]+/g, '-');
+  // model id from a transcript / settings => what the top bar shows
+  function modelInfo(kind, id, effort) {
+    const list = modelCache[kind]?.list || [];
+    if (kind === 'codex') return { modelId: id, effort: effort || '', model: list.find((m) => m.id === id)?.label || id.replace(/^gpt-/i, 'GPT-') };
+    // settings.json holds the label, "Gemini Neon (High)", whose slug may differ from the id (gemini-4-neon-high)
+    const base = id.replace(/-tiered/, ''), hit = (m, e) => e.id === base || `${slug(m.label)}-${e.effort}` === base;
+    const f = list.find((m) => m.id === base || slug(m.label) === base || m.efforts.some((e) => hit(m, e)));
+    if (f) return { modelId: f.id, effort: f.efforts.find((e) => hit(f, e))?.effort || '', model: f.label };
+    return { modelId: base.replace(AGY_EFFORT, ''), effort: (base.match(AGY_EFFORT) || [])[1] || '', model: base.replace(AGY_EFFORT, '').split('-').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ') };
+  }
+  // before the first reply there is no transcript: show the model the CLI is configured to start with
+  async function showModel(s) {
+    const [, def] = await Promise.all([models(s.kind), s.transcriptPath ? null : defaultModel(s)]);
+    if (s.transcriptPath) return refresh(s);
+    if (!s.running || s.modelPick) return;
+    const own = modelCache.codex?.list.find((m) => (def?.id ? m.id === def.id : m.isDefault));      // nothing configured => Codex's own default
+    const info = s.kind === 'codex' ? (def?.id || own) && modelInfo('codex', def?.id || own.id, def?.effort || own?.effort) : def && modelInfo('agy', def.id);
+    if (!info) return;
+    s.stats = { ctx: null, cost: null, branch: '', ...s.stats, ...info }; emit(s);
+  }
+  async function defaultModel(s) {
+    if (s.kind === 'codex') { const c = (await codexRpc({ config: ['config/read', { includeLayers: false, cwd: s.cwd }] }))?.config?.config; return c ? { id: c.model, effort: c.model_reasoning_effort } : null; }
+    try { const m = JSON.parse(fs.readFileSync(path.join(AGY_HOME, 'settings.json'), 'utf8')).model; return m ? { id: slug(m) } : null; } catch { return null; }
+  }
+  // switched from the menu (the renderer saw the CLI confirm it); transcripts mention it only with the next message
+  function picked(s, p) {
+    s.modelPick = { modelId: String(p.modelId), model: String(p.model), effort: String(p.effort || ''), at: Date.now() };
+    const { at, ...m } = s.modelPick;
+    s.stats = { ctx: null, cost: null, branch: '', ...s.stats, ...m };
+    emit(s); saveSoon();
+  }
 
   // ---------------------------------------------------------------- bridge description (same for Codex and Antigravity)
   const bridgeDescription = (e) => `${{ claude: 'Anthropic Claude Code', codex: 'OpenAI Codex (GPT)', agy: 'Google Antigravity (Gemini)' }[e]} coding agent, `
@@ -164,7 +286,8 @@ ${peerInstructions(SH)}
       if (fresh) { s.sessionId = null; s.transcriptPath = null; }
       return { file: CODEX, args: resume ? ['resume', s.sessionId, ...opts] : opts };
     }
-    try { syncAgyAgents(); } catch { }
+    // the agent files are shared with the installed Orch => only the subagent test may rewrite them
+    if (!SMOKE || process.env.ORCH_SMOKE_MAINS) try { syncAgyAgents(); } catch { }
     if (fresh) { s.sessionId = null; s.transcriptPath = null; }
     const args = ['--settings', JSON.stringify({ notifications: true })];
     if (s.sessionId) args.push('--conversation', s.sessionId);
@@ -173,7 +296,9 @@ ${peerInstructions(SH)}
   function started(s) {
     s.spawnAt = Date.now(); s.lastOut = Date.now(); s.oscTail = '';
     if (s.kind === 'agy') s.status = 'idle';
+    s.modelPick = null;
     if (s.sessionId && !s.transcriptPath) locate(s);
+    showModel(s).catch(() => { }); refreshLimits(s.kind).catch(() => { });
   }
 
   // ---------------------------------------------------------------- status from the terminal
@@ -185,6 +310,7 @@ ${peerInstructions(SH)}
     if (status === 'running') s.everPrompted = true;
     emit(s); saveSoon();
     if (status === 'done' || status === 'running') setTimeout(() => refresh(s), 1500);
+    if (status === 'done') refreshLimits(s.kind).catch(() => { });
   }
   function onData(s, d) {
     s.lastOut = Date.now();
@@ -282,31 +408,32 @@ ${peerInstructions(SH)}
   async function refresh(s) {
     if (!s.transcriptPath || !fs.existsSync(s.transcriptPath)) { await locate(s); if (!s.transcriptPath) return; }
     let text; try { ({ text } = await tail(s.transcriptPath)); } catch { return; }
-    const stats = { model: s.stats?.model || '', ctx: s.stats?.ctx ?? null, cost: null, branch: s.stats?.branch || '' };
-    let prompt = '';
+    let prompt = '', model = null, modelAt = 0, userAt = 0, ctxPct = s.stats?.ctx ?? null;
     for (const line of text.split('\n')) {
       if (!line.startsWith('{')) continue;
       let d; try { d = JSON.parse(line); } catch { continue; }
       if (s.kind === 'codex') {
         const p = d.payload || {};
-        if (d.type === 'turn_context' && p.model) stats.model = p.model;
-        else if (p.type === 'thread_settings_applied' && p.thread_settings?.model) stats.model = p.thread_settings.model;
+        if (d.type === 'turn_context' && p.model) { model = { id: p.model, effort: p.effort }; modelAt = Date.parse(d.timestamp) || 0; }
+        else if (p.type === 'thread_settings_applied' && p.thread_settings?.model) { const t = p.thread_settings; model = { id: t.model, effort: t.effort || t.reasoning_effort || model?.effort }; modelAt = Date.parse(d.timestamp) || 0; }
         else if (p.type === 'token_count') {
           const i = p.info, w = i?.model_context_window, u = i?.last_token_usage;
-          if (w && u) stats.ctx = Math.min(100, (100 * (u.input_tokens + (u.output_tokens || 0))) / w);
-          const rl = p.rate_limits;
-          if (rl?.primary?.used_percent !== undefined) setLimit('codex_5h', rl.primary.used_percent, rl.primary.resets_at, 'Codex 5 h');
-          if (rl?.secondary?.used_percent !== undefined) setLimit('codex_7d', rl.secondary.used_percent, rl.secondary.resets_at, 'Codex 7 d');
+          if (w && u) ctxPct = Math.min(100, (100 * (u.input_tokens + (u.output_tokens || 0))) / w);
+          const rl = p.rate_limits, at = Date.parse(d.timestamp) || 0;           // old records (a resumed conversation) say nothing about now
+          if (rl && (!rl.limit_id || rl.limit_id === 'codex') && (rl.primary || rl.secondary) && at > Date.now() - 10 * 60000)
+            codexLimits([rl.primary, rl.secondary].map((x) => x && { pct: x.used_percent, min: x.window_minutes, reset: x.resets_at }), at);
         } else if (p.type === 'item_completed' && p.item?.type === 'UserMessage') {
           prompt = (Array.isArray(p.item.content) ? p.item.content : []).map((x) => x?.text || '').join(' ');
         }
       } else {
-        if (d.type === 'PLANNER_RESPONSE' && d.model) stats.model = String(d.model).replace(/-tiered/, '').split('-').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
-        if (/^USER/.test(d.source || '') && d.content) prompt = agyUserText(d.content);
+        if (/^USER/.test(d.source || '') && d.content) { prompt = agyUserText(d.content); userAt = Date.parse(d.created_at) || 0; }
+        if (d.type === 'PLANNER_RESPONSE' && d.model) { model = { id: String(d.model) }; modelAt = userAt; }
       }
     }
-    if (s.kind === 'codex') stats.model = stats.model.replace(/^gpt-/i, 'GPT-').replace(/-sol$/i, ' Sol');
-    publishLimits();
+    if (s.modelPick && modelAt > s.modelPick.at) s.modelPick = null;      // superseded; must not return once the record leaves the tail
+    const pick = s.modelPick, known = { model: s.stats?.model || '', modelId: s.stats?.modelId || '', effort: s.stats?.effort || '' };
+    const stats = { ...(pick ? { model: pick.model, modelId: pick.modelId, effort: pick.effort } : model ? modelInfo(s.kind, model.id, model.effort) : known),
+      ctx: ctxPct, cost: null, branch: s.stats?.branch || '' };
     prompt = prompt.trim().split(/\r?\n/)[0].slice(0, 300);
     const changed = JSON.stringify(stats) !== JSON.stringify(s.stats) || (prompt && prompt !== s.lastPrompt);
     s.stats = stats; if (prompt) s.lastPrompt = prompt;
@@ -375,5 +502,5 @@ ${peerInstructions(SH)}
     }
   }, 700);
 
-  return { config: () => config, setConfig, cliStatus, subsFor, peerAgent, command, started, onData, onInput, transcript, refresh, LABEL, isMainKind: (k) => k === 'codex' || k === 'agy' };
+  return { config: () => config, setConfig, cliStatus, models, picked, subsFor, peerAgent, command, started, onData, onInput, transcript, refresh, LABEL, isMainKind: (k) => k === 'codex' || k === 'agy' };
 };

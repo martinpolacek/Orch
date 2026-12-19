@@ -76,6 +76,12 @@
     'from settings': 'podle nastavení',
     'Model and effort picker in Claude…': 'Výběr modelu a effortu v Claude…',
     'Claude is working – the change applies to the next message.': 'Claude právě pracuje – změna se projeví u další zprávy.',
+    'Loading models…': 'Načítám modely…',
+    '{cli} did not return its models.': '{cli} nevrátil seznam modelů.',
+    'The model can be changed once {cli} finishes or gets your answer.': 'Model půjde změnit, až {cli} dokončí práci nebo dostane odpověď.',
+    '{cli} is not at its prompt – the model was not changed': '{cli} teď nečeká na zprávu – model se nezměnil',
+    'Clear the prompt in {cli} first – the model was not changed': 'Nejdřív smaž rozepsaný text v {cli} – model se nezměnil',
+    '{cli} did not confirm the model change – see the terminal': '{cli} změnu modelu nepotvrdil – podívej se do terminálu',
 
     // new session dialog
     'New session': 'Nová session',

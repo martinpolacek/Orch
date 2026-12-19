@@ -63,6 +63,7 @@ Session states: **waiting for you** (the agent needs a permission or an answer) 
 Closed sessions stay in the list: **Enter** in their terminal / ▶ resumes the conversation, ↻ starts a new one
 in the same folder. Sessions and folders in the list can be dragged; **+ folder** groups them.
 The bottom left shows the account limits of the agent of the open session.
+Click the model in the top bar to change the model and effort (Claude, Codex and Antigravity).
 
 ![Orch: a Claude session with Codex and Antigravity subagents and the preview panel](assets/screenshot.png)
 
